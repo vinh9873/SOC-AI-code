@@ -1,0 +1,50 @@
+# Use only with images restored from the verified local image archive.
+# Registry digests in docker-compose.lab.yml remain the source-of-truth for
+# online deployment; docker load restores tags but not registry RepoDigests.
+services:
+  opa:
+    image: openpolicyagent/opa:1.21.1
+  soc-api:
+    image: soc-ai-api:0.1.0
+  grouper:
+    image: soc-ai-grouper:0.1.0
+  oncall-notifier:
+    image: soc-ai-oncall:0.1.0
+  workflow-bridge:
+    image: soc-ai-workflow:0.1.0
+  kafka:
+    image: apache/kafka:3.9.0
+  kafka-init:
+    image: apache/kafka:3.9.0
+  soc-opensearch:
+    image: opensearchproject/opensearch:3.2.0
+  vector:
+    image: timberio/vector:0.45.0-alpine
+  wazuh-certs-generator:
+    image: wazuh/wazuh-certs-generator:0.0.4
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["test -s /certificates/admin.pem && test -s /certificates/wazuh.indexer.pem && test -s /certificates/wazuh.manager.pem && test -s /certificates/wazuh.dashboard.pem"]
+  wazuh.manager:
+    image: wazuh/wazuh-manager:4.14.9
+  wazuh.indexer:
+    image: wazuh/wazuh-indexer:4.14.9
+  wazuh.dashboard:
+    image: wazuh/wazuh-dashboard:4.14.9
+  shuffle-opensearch:
+    image: opensearchproject/opensearch:3.2.0
+  shuffle-backend:
+    image: ghcr.io/shuffle/shuffle-backend:2.2.1
+  shuffle-frontend:
+    image: ghcr.io/shuffle/shuffle-frontend:2.2.1
+  shuffle-orborus:
+    image: ghcr.io/shuffle/shuffle-orborus:2.2.1
+  cortex-elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.23
+  cortex:
+    image: thehiveproject/cortex:4.1.0
+  thehive-cassandra:
+    image: cassandra:4.1.12
+  thehive-elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.23
+  thehive:
+    image: strangebee/thehive:5.8.1

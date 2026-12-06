@@ -1,0 +1,9 @@
+rules:
+  - id: "100210"
+    name: ssh-auth-burst
+    owner: detection-engineering
+    group: [authentication_failed, brute_force]
+    mitre: [T1110.001]
+    precision_target: 0.95
+    status: draft
+    note: "Example only; validate the parent Wazuh SID, decoder fields, and positive/negative samples before shadow deployment."

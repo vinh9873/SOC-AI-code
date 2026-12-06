@@ -1,0 +1,7 @@
+/policy/ @security-architect @soc-lead
+/prompts/ @ai-engineer @security-architect
+/eval/ @ai-engineer @security-architect
+/detections/ @detection-engineer
+/soar/ @automation-engineer
+/services/platform/soc_platform/executor.py @security-architect @sre
+/services/platform/soc_platform/rails.py @security-architect @sre

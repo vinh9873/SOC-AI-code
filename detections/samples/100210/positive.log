@@ -1,0 +1,5 @@
+Oct 13 09:00:12 web-01 sshd[2101]: Failed password for root from 203.0.113.50 port 51122 ssh2
+Oct 13 09:00:22 web-01 sshd[2102]: Failed password for root from 203.0.113.50 port 51123 ssh2
+Oct 13 09:00:32 web-01 sshd[2103]: Failed password for root from 203.0.113.50 port 51124 ssh2
+Oct 13 09:00:42 web-01 sshd[2104]: Failed password for root from 203.0.113.50 port 51125 ssh2
+Oct 13 09:00:52 web-01 sshd[2105]: Failed password for root from 203.0.113.50 port 51126 ssh2

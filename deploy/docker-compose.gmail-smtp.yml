@@ -1,0 +1,12 @@
+# Include only after creating a root-owned credential file on the SOC host.
+services:
+  oncall-notifier:
+    environment:
+      SOC_GMAIL_APP_PASSWORD_FILE: /run/secrets/soc-gmail-app-password
+    volumes:
+      - ${SOC_GMAIL_APP_PASSWORD_HOST_FILE:-/root/soc-ai-credentials/gmail-app-password.txt}:/run/secrets/soc-gmail-app-password:ro
+  workflow-bridge:
+    environment:
+      SOC_GMAIL_APP_PASSWORD_FILE: /run/secrets/soc-gmail-app-password
+    volumes:
+      - ${SOC_GMAIL_APP_PASSWORD_HOST_FILE:-/root/soc-ai-credentials/gmail-app-password.txt}:/run/secrets/soc-gmail-app-password:ro

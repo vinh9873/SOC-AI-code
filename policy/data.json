@@ -1,0 +1,65 @@
+{
+  "never_touch": {
+    "cidrs": ["10.10.40.0/24", "10.10.20.10/32"],
+    "hosts": ["dc01", "fw-edge-01", "soc-vm-0", "wazuh.manager"],
+    "accounts": ["administrator", "itadmin", "root", "krbtgt"]
+  },
+  "network_zones": {
+    "protected": {
+      "cidrs": ["10.10.40.0/24", "10.10.20.10/32"],
+      "criticality": "critical",
+      "auto_contain": false
+    },
+    "management": {
+      "cidrs": ["10.10.10.0/24"],
+      "criticality": "high",
+      "auto_contain": false
+    },
+    "internal_server": {
+      "cidrs": ["10.10.20.0/24"],
+      "criticality": "high",
+      "auto_contain": true
+    },
+    "lan_user": {
+      "cidrs": ["10.10.30.0/24"],
+      "criticality": "standard",
+      "auto_contain": true
+    },
+    "dmz": {
+      "cidrs": ["10.10.50.0/24"],
+      "criticality": "high",
+      "auto_contain": true
+    }
+  },
+  "assets": {
+    "10.10.50.10": { "host": "webserver",  "zone": "dmz",             "criticality": "high"     },
+    "10.10.30.50": { "host": "client01",   "zone": "lan_user",        "criticality": "standard" },
+    "10.10.20.20": { "host": "dataserver", "zone": "internal_server", "criticality": "high"     },
+    "10.10.20.10": { "host": "dc01",       "zone": "protected",       "criticality": "critical" },
+    "10.10.10.10": { "host": "itadmin-pc", "zone": "management",      "criticality": "high"     }
+  },
+  "approvers": ["itadmin@soclabs.local", "administrator@soclabs.local", "nv.a@soclabs.local"],
+  "autoclose_categories": ["scanner_noise", "policy_violation"],
+  "thresholds": {
+    "min_risk_score": 60,
+    "min_isolate_risk_score": 45,
+    "min_independent_signals": 2,
+    "max_ttl_hours": 24,
+    "autoclose_max_severity": 4,
+    "never_autoclose_severity_floor": 8,
+    "max_blast_radius": {
+      "block_ip": 1,
+      "isolate_host": 1,
+      "quarantine_email": 5,
+      "revoke_sessions": 1,
+      "close_alert": 1
+    },
+    "min_confidence": {
+      "block_ip": 0.88,
+      "isolate_host": 0.90,
+      "quarantine_email": 0.90,
+      "revoke_sessions": 0.88,
+      "close_alert": 0.95
+    }
+  }
+}

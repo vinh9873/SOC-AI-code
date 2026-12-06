@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:soc:ecs-event:schema:1",
+  "title": "SOC normalized ECS event contract",
+  "description": "Minimum ingestion contract for normalized events; use the official ECS schema alongside this SOC-specific contract.",
+  "type": "object",
+  "required": ["@timestamp", "ecs", "event", "soc"],
+  "properties": {
+    "@timestamp": {"type": "string", "format": "date-time"},
+    "ecs": {
+      "type": "object",
+      "required": ["version"],
+      "properties": {"version": {"type": "string", "const": "8.17.0"}},
+      "additionalProperties": true
+    },
+    "event": {
+      "type": "object",
+      "required": ["id", "original", "dataset", "category", "type", "action", "outcome"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "original": {"type": "string"},
+        "dataset": {"type": "string", "minLength": 1},
+        "category": {"type": "array", "items": {"type": "string"}},
+        "type": {"type": "array", "items": {"type": "string"}},
+        "action": {"type": "string"},
+        "outcome": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "soc": {
+      "type": "object",
+      "required": ["pipeline"],
+      "properties": {
+        "severity": {"type": "integer", "minimum": 0, "maximum": 15},
+        "src_verified": {"type": "boolean"},
+        "pipeline": {
+          "type": "object",
+          "required": ["parse_ok"],
+          "properties": {
+            "parse_ok": {"type": "boolean"},
+            "parse_error": {"type": "string"}
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

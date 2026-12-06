@@ -1,0 +1,4 @@
+{"timestamp":"2026-10-15T10:00:00Z","id":"lab-ssh-001","agent":{"id":"001","name":"lab-linux-01","ip":"192.0.2.10"},"rule":{"id":"100210","level":12,"description":"SSH authentication failures from the same source (lab fixture)","groups":["authentication_failed","brute_force"]},"data":{"srcip":"198.51.100.23","dstuser":"root"},"decoder":{"name":"sshd"}}
+{"timestamp":"2026-10-15T10:01:00Z","id":"lab-ssh-002","agent":{"id":"001","name":"lab-linux-01","ip":"192.0.2.10"},"rule":{"id":"5710","level":5,"description":"Attempt to login using a non-existent user (lab fixture)","groups":["authentication_failed"]},"data":{"srcip":"203.0.113.44","dstuser":"guest"},"decoder":{"name":"sshd"}}
+{not-json: malformed lab fixture}
+{"timestamp":"2026-10-15T15:25:00Z","id":"lab-opensearch-verify-20261015","agent":{"name":"lab-pipeline-check"},"rule":{"id":"100211","level":7,"description":"Successful lab pipeline verification"},"data":{"srcip":"203.0.113.9","dstuser":"soc-lab"}}

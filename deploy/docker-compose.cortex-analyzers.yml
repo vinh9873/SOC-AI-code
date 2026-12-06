@@ -1,0 +1,5 @@
+services:
+  cortex:
+    volumes:
+      - ./cortex-application.conf:/etc/cortex/application.conf:ro
+      - ./cortex-analyzers/analyzers-lab.json:/etc/cortex/analyzers-lab.json:ro

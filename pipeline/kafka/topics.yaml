@@ -1,0 +1,51 @@
+topics:
+  - name: raw.<source>
+    key: host.name-or-source.ip
+    retention_days: 3
+    readers: [normalizer, replay]
+  - name: ecs.<domain>
+    key: host.name-or-user.name
+    retention_days: 7
+    readers: [opensearch-sink, grouper]
+  - name: alerts.normalized
+    key: entity-key
+    retention_days: 14
+    readers: [grouper]
+  - name: alert.groups
+    key: group_id
+    retention_days: 14
+    readers: [shuffle]
+  - name: soc.records
+    key: group_id
+    retention_days: 30
+    readers: [vector-ledger-sink]
+  - name: dlq.<stage>
+    key: null
+    retention_days: 30
+    readers: [pipeline-operations]
+lab_topics:
+  # deploy/kafka-init.sh applies these RF=1 topics to the single-broker lab.
+  # The broader production topic families above require RF=3 and are not
+  # production-ready until SASL/mTLS, Kafka ACLs, and consumer identities exist.
+  - name: raw.sample
+    retention_days: 3
+  - name: raw.wazuh
+    retention_days: 3
+  - name: ecs.auth
+    retention_days: 7
+  - name: alerts.normalized
+    retention_days: 14
+  - name: alert.groups
+    retention_days: 14
+  - name: soc.records
+    retention_days: 30
+  - name: dlq.vector
+    retention_days: 30
+defaults:
+  mode: KRaft
+  replication_factor: 3
+  min_insync_replicas: 2
+  producer_acks: all
+  idempotence: true
+  consumer_commit_after_sink_write: true
+  deduplicate_by: event.id

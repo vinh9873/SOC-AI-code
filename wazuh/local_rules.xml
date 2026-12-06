@@ -1,0 +1,463 @@
+<!-- Local rules -->
+<group name="local,syslog,sshd,web,appsec,attack,">
+
+  <rule id="100001" level="5">
+    <if_sid>5716</if_sid>
+    <srcip>1.1.1.1</srcip>
+    <description>sshd: authentication failed from IP 1.1.1.1.</description>
+    <group>authentication_failed,pci_dss_10.2.4,pci_dss_10.2.5,</group>
+  </rule>
+
+  <!-- Exclude pfSense WebGUI AJAX widgets & SOAR management calls from Web Brute-Force correlation -->
+  <rule id="100099" level="2">
+    <if_sid>31100,31101,31108</if_sid>
+    <url type="pcre2">(?i)^/(?:widgets/widgets/|getstats\.php|diag_command\.php|ifstats\.php|csrf/|status_.*\.php)</url>
+    <description>pfSense WebGUI internal widget or management request $(url) from $(srcip)</description>
+    <group>web,low_noise,</group>
+  </rule>
+
+  <!-- Exclude static frontend assets (.css, .js, .png, .ico, fonts) from Web Auth correlation -->
+  <rule id="100098" level="1">
+    <if_sid>31100,31101,31108</if_sid>
+    <url type="pcre2">(?i)\.(?:css|js|mjs|png|jpe?g|gif|ico|svg|webp|woff2?|ttf|eot|otf|map)(?:\?|$)</url>
+    <description>Static web asset request $(url) from $(srcip)</description>
+    <group>web,low_noise,</group>
+  </rule>
+
+  <!-- B2: Web Authentication Submission Attempt (POST to login/auth endpoints OR credential form parameters, never static GETs) -->
+  <rule id="100100" level="3">
+    <if_sid>31100,31101,31108</if_sid>
+    <regex type="pcre2">"(?:POST\s+/[^\s"]*(?:login|signin|auth|wp-login|xmlrpc|token)|(?:GET|POST)\s+/[^\s"]*[?&amp;](?:password|passwd|pass|pwd)=)</regex>
+    <description>Web application authentication submission from $(srcip) on $(url).</description>
+    <group>authentication_attempt,pci_dss_10.2.4,pci_dss_10.2.5,</group>
+  </rule>
+
+  <!-- B2: Web Brute-force Alert (Frequency >= 8 in 60s) - Level 12 for Automated SOC Triage -->
+  <rule id="100101" level="12" frequency="8" timeframe="60" ignore="60">
+    <if_matched_sid>100100</if_matched_sid>
+    <same_source_ip />
+    <description>Web application brute force attack detected from $(srcip) targeting $(url)</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>authentication_failures,brute_force,pci_dss_11.4,nist_800_53_SI.4,</group>
+  </rule>
+
+  <!-- B3: Enhanced SQL Injection, LFI/Traversal, HTTP-200 Web Exploit, Inline WAF 403, & OS Command Injection (URL-field scoped; never triggers on Referer) -->
+  <rule id="31103" level="10" overwrite="yes">
+    <if_sid>31100,31101,31108</if_sid>
+    <url type="pcre2">(?i)(?:union(?:\s|\+|%20)+select|select(?:\s|\+|%20)+.*from|insert(?:\s|\+|%20)+into|xp_cmdshell|information_schema|(?:'|%27)(?:\s|\+|%20)*(?:or|and)(?:\s|\+|%20)+|(?:or|and)(?:\s|\+|%20)+1=1)</url>
+    <description>SQL injection attempt.</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>attack,sql_injection,pci_dss_6.5,pci_dss_11.4,pci_dss_6.5.1,</group>
+  </rule>
+
+  <rule id="31104" level="8" overwrite="yes">
+    <if_sid>31100,31101,31108</if_sid>
+    <url type="pcre2">(?i)(?:\.\./\.\.|\.\.\\\.\.|%2e%2e|/etc/passwd|/etc/shadow|cmd\.exe|/boot\.ini|php://filter|php://input)</url>
+    <description>Common web attack (Directory Traversal / LFI attempt).</description>
+    <mitre>
+      <id>T1083</id>
+      <id>T1190</id>
+    </mitre>
+    <group>attack,lfi,pci_dss_6.5,pci_dss_11.4,</group>
+  </rule>
+
+  <rule id="31106" level="12" overwrite="yes">
+    <if_sid>31103, 31104, 31105</if_sid>
+    <id>^200</id>
+    <description>A web attack returned code 200 (success).</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>attack,pci_dss_6.5,pci_dss_11.4,</group>
+  </rule>
+
+  <rule id="100104" level="12">
+    <if_sid>31100,31101,31108</if_sid>
+    <url type="pcre2">(?i)(?:/vulnerabilities/exec/\S*(?:;|%3b|\||%7c|&&|%26%26)|(?:\b(?:ip|cmd|exec|ping)=[^&\s]*(?:;|%3b|\||%7c|&&|%26%26)))</url>
+    <description>Web application OS command injection attempt detected.</description>
+    <mitre>
+      <id>T1059.004</id>
+      <id>T1190</id>
+    </mitre>
+    <group>attack,command_injection,pci_dss_6.5,pci_dss_11.4,</group>
+  </rule>
+
+  <!-- Inline WAF Blocked Web Attack (HTTP 403 — zero response data leaked; still escalates to SOC-AI for source containment) -->
+  <rule id="100105" level="12">
+    <if_sid>31103, 31104, 100104</if_sid>
+    <id>^403</id>
+    <description>Inline WAF blocked web exploit attempt with HTTP 403 (zero data leaked) from $(srcip)</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>attack,waf_blocked,pci_dss_6.5,pci_dss_11.4,</group>
+  </rule>
+
+
+  <!-- C1 / B2: SSH / PAM Brute-Force Correlation (>= 3 failed attempts in 120s from same source IP) -->
+  <rule id="100210" level="10" frequency="3" timeframe="120" ignore="60">
+    <if_matched_sid>5710</if_matched_sid>
+    <same_source_ip />
+    <description>SSH brute-force attack detected (multiple invalid-user login attempts from $(srcip))</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>authentication_failures,brute_force,pci_dss_11.4,nist_800_53_SI.4,</group>
+  </rule>
+
+  <rule id="100212" level="10" frequency="3" timeframe="120" ignore="60">
+    <if_matched_sid>5503</if_matched_sid>
+    <same_source_ip />
+    <description>PAM/SSH brute-force attack detected (multiple PAM authentication failures from $(srcip))</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>authentication_failures,brute_force,pci_dss_11.4,nist_800_53_SI.4,</group>
+  </rule>
+
+  <rule id="100213" level="10" frequency="3" timeframe="120" ignore="60">
+    <if_matched_sid>5716</if_matched_sid>
+    <same_source_ip />
+    <description>SSH brute-force attack detected (multiple failed password attempts from $(srcip))</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>authentication_failures,brute_force,pci_dss_11.4,nist_800_53_SI.4,</group>
+  </rule>
+
+  <!-- Distributed Authentication Spraying across multiple source IPs on same Linux/Web host -->
+  <rule id="100216" level="10" frequency="15" timeframe="60" ignore="60">
+    <if_matched_group>authentication_failed</if_matched_group>
+    <same_location />
+    <description>Distributed authentication brute-force / password spraying detected across multiple IPs on $(agent.name)</description>
+    <mitre>
+      <id>T1110.003</id>
+    </mitre>
+    <group>authentication_failures,brute_force,pci_dss_11.4,nist_800_53_SI.4,</group>
+  </rule>
+
+</group>
+
+<!-- BEGIN AD_RECON_RULES -->
+<group name="windows,windows_security,ad_recon,">
+  <rule id="100329" level="3">
+    <if_sid>60009</if_sid>
+    <field name="win.system.eventID" type="pcre2">^4662$</field>
+    <description>Active Directory object access (EventID 4662) on $(agent.name)</description>
+    <group>ad_recon,windows_security,</group>
+  </rule>
+
+  <rule id="100330" level="8" frequency="8" timeframe="60" ignore="60">
+    <if_matched_sid>100329</if_matched_sid>
+    <description>High-volume Active Directory enumeration / reconnaissance detected (>=8 EventID 4662 in 60s)</description>
+    <mitre>
+      <id>T1087.002</id>
+    </mitre>
+    <group>ad_recon,recon,pci_dss_10.6.1,</group>
+  </rule>
+
+  <!-- C3: Unauthorized SMB Admin Share (C$/ADMIN$) Lateral Movement to DC01 from User LAN or DMZ -->
+  <rule id="100331" level="12">
+    <if_sid>67017</if_sid>
+    <field name="win.system.computer" type="pcre2">(?i)^DC01</field>
+    <field name="win.eventdata.shareName" type="pcre2">(?i)\\\\\*\\\\(?:C|ADMIN)\$$</field>
+    <field name="win.eventdata.ipAddress" type="pcre2">^(?:10\.10\.30\.|10\.10\.50\.)</field>
+    <description>Unauthorized SMB Admin Share ($(win.eventdata.shareName)) lateral movement to $(agent.name) from $(win.eventdata.ipAddress)</description>
+    <mitre>
+      <id>T1021.002</id>
+    </mitre>
+    <group>lateral_movement,smb_admin_share,windows_security,attack,pci_dss_11.4,</group>
+  </rule>
+
+  <!-- C1 Windows: Rapid Windows Logon Failure Brute-Force (>= 5 EventID 4625 in 120s from same IP) -->
+  <rule id="100211" level="10" frequency="5" timeframe="120" ignore="60">
+    <if_matched_sid>60122</if_matched_sid>
+    <same_field>win.eventdata.ipAddress</same_field>
+    <description>Windows brute-force login attack detected (multiple EventID 4625 failures from $(win.eventdata.ipAddress))</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>authentication_failures,brute_force,windows_security,pci_dss_11.4,</group>
+  </rule>
+
+  <!-- Distributed Windows Brute-Force targeting same account across any source IPs (>= 8 EventID 4625 in 120s) -->
+  <rule id="100214" level="10" frequency="8" timeframe="120" ignore="60">
+    <if_matched_sid>60122</if_matched_sid>
+    <same_field>win.eventdata.targetUserName</same_field>
+    <description>Distributed Windows brute-force attack targeting account $(win.eventdata.targetUserName) across multiple attempts/IPs</description>
+    <mitre>
+      <id>T1110.001</id>
+    </mitre>
+    <group>authentication_failures,brute_force,windows_security,pci_dss_11.4,</group>
+  </rule>
+
+  <!-- Distributed Windows Password Spraying across any accounts/IPs on same host (>= 15 EventID 4625 in 60s) -->
+  <rule id="100215" level="10" frequency="15" timeframe="60" ignore="60">
+    <if_matched_sid>60122</if_matched_sid>
+    <same_location />
+    <description>Distributed Windows password spraying / high-volume logon failures detected on $(agent.name)</description>
+    <mitre>
+      <id>T1110.003</id>
+    </mitre>
+    <group>authentication_failures,brute_force,windows_security,pci_dss_11.4,</group>
+  </rule>
+</group>
+<!-- END AD_RECON_RULES -->
+
+<!-- BEGIN PFSENSE_SURICATA_RULES -->
+<group name="pfsense,suricata,ids,firewall,">
+
+  <!-- Suricata IDS Base Rule -->
+  <rule id="100300" level="3">
+    <decoded_as>pfsense-suricata</decoded_as>
+    <description>Suricata IDS alert: $(suricata.signature)</description>
+    <group>ids,suricata,</group>
+  </rule>
+
+  <!-- Suricata Priority 1 (High Severity) -> Escalates to SOC-AI Critical & On-Call -->
+  <rule id="100301" level="12">
+    <if_sid>100300</if_sid>
+    <field name="suricata.priority" type="pcre2">^1$</field>
+    <description>Suricata High-Priority (P1) IDS Alert: $(suricata.signature) [SID:$(suricata.sid)]</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>ids,suricata,attack,pci_dss_11.4,</group>
+  </rule>
+
+
+  <!-- Suricata Priority 1 ET SCAN / Nmap Burst Throttle (fires level 12 once per 60s per source IP instead of 2800x) -->
+  <rule id="100306" level="5">
+    <if_sid>100301</if_sid>
+    <match>ET SCAN</match>
+    <description>Suricata P1 Scan signature observed: $(suricata.signature) [SID:$(suricata.sid)]</description>
+    <group>ids,suricata,recon,</group>
+  </rule>
+
+  <rule id="100307" level="12" frequency="2" timeframe="60" ignore="60">
+    <if_matched_sid>100306</if_matched_sid>
+    <same_source_ip />
+    <description>Suricata High-Priority (P1) Scan/Attack Campaign: $(suricata.signature) [SID:$(suricata.sid)] from $(srcip)</description>
+    <mitre>
+      <id>T1046</id>
+    </mitre>
+    <group>ids,suricata,attack,recon,pci_dss_11.4,</group>
+  </rule>
+
+  <!-- Suricata Priority 2 (Medium Severity) -> Escalates to SOC-AI Triage -->
+  <rule id="100302" level="8">
+    <if_sid>100300</if_sid>
+    <field name="suricata.priority" type="pcre2">^2$</field>
+    <description>Suricata Medium-Priority (P2) IDS Alert: $(suricata.signature) [SID:$(suricata.sid)]</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>ids,suricata,suspicious,pci_dss_11.4,</group>
+  </rule>
+
+  <!-- Suricata Priority 3 (Low / Info) -->
+  <rule id="100303" level="4">
+    <if_sid>100300</if_sid>
+    <field name="suricata.priority" type="pcre2">^3$</field>
+    <description>Suricata Low-Priority (P3) IDS Alert: $(suricata.signature) [SID:$(suricata.sid)]</description>
+    <group>ids,suricata,</group>
+  </rule>
+
+  <!-- Suricata Known Checksum / QUIC / Stream / App-Layer Protocol Decoder Noise (SID 2200000-2269999, e.g., 2228000 SSH invalid banner) -->
+  <rule id="100304" level="3">
+    <if_sid>100303</if_sid>
+    <field name="suricata.sid" type="pcre2">^22[0-6]\d{4}$</field>
+    <description>Suricata protocol/stream decoder informational event: $(suricata.signature) [SID:$(suricata.sid)]</description>
+    <group>ids,suricata,low_noise,</group>
+  </rule>
+
+  <!-- Suricata Priority 3 Burst / Scan from Same Source IP -> Escalates to SOC-AI -->
+  <rule id="100305" level="10" frequency="15" timeframe="60" ignore="60">
+    <if_matched_sid>100303</if_matched_sid>
+    <same_source_ip />
+    <description>Suricata repeated IDS alerts (possible scan/attack) from $(srcip)</description>
+    <mitre>
+      <id>T1046</id>
+    </mitre>
+    <group>ids,suricata,recon,pci_dss_11.4,</group>
+  </rule>
+
+  <!-- pfSense filterlog Firewall Rules -->
+  <rule id="100310" level="3">
+    <decoded_as>pfsense-filterlog</decoded_as>
+    <action>block</action>
+    <description>pfSense firewall blocked $(protocol) $(pfsense.direction) on $(pfsense.interface): $(srcip) -> $(dstip)</description>
+    <group>firewall_drop,pfsense,</group>
+  </rule>
+
+  <rule id="100311" level="1">
+    <decoded_as>pfsense-filterlog</decoded_as>
+    <action>pass</action>
+    <description>pfSense firewall allowed $(protocol) $(pfsense.direction) on $(pfsense.interface): $(srcip) -> $(dstip)</description>
+    <group>firewall_allow,pfsense,</group>
+  </rule>
+
+  <!-- Exclusions before port-scan / pivot candidate (same level=3 so evaluated strictly in XML order!) -->
+  <rule id="100312" level="3">
+    <if_sid>100310</if_sid>
+    <dstip>224.0.0.0/4</dstip>
+    <description>pfSense firewall blocked multicast traffic from $(srcip) to $(dstip)</description>
+    <group>firewall_drop,pfsense,low_noise,</group>
+  </rule>
+
+  <rule id="100313" level="3">
+    <if_sid>100310</if_sid>
+    <regex type="pcre2">\.255,</regex>
+    <description>pfSense firewall blocked broadcast traffic from $(srcip) to $(dstip)</description>
+    <group>firewall_drop,pfsense,low_noise,</group>
+  </rule>
+
+  <rule id="100315" level="3">
+    <if_sid>100310</if_sid>
+    <dstport type="pcre2">^(67|68|123|137|138|5353|5355|1900)$</dstport>
+    <description>pfSense firewall blocked routine broadcast/discovery/NTP port $(dstport) from $(srcip)</description>
+    <group>firewall_drop,pfsense,low_noise,</group>
+  </rule>
+
+  <!-- Exclude drops from pfSense snort2c already-blocked table (tracker 1000000118/1000000119) to prevent feedback loops -->
+  <rule id="100318" level="3">
+    <if_sid>100310</if_sid>
+    <field name="pfsense.tracker" type="pcre2">^(1000000118|1000000119)$</field>
+    <description>pfSense snort2c blocklist drop from already-blocked IP $(srcip) -> $(dstip):$(dstport)</description>
+    <group>firewall_drop,pfsense,low_noise,</group>
+  </rule>
+
+  <!-- Exclude Windows Domain Member standard AD service ports & Dynamic RPC (49152-65535) from LAN User (10.10.30.0/24) to DC01 (10.10.20.10) -->
+  <rule id="100324" level="3">
+    <if_sid>100310</if_sid>
+    <srcip>10.10.30.0/24</srcip>
+    <dstip>10.10.20.10</dstip>
+    <dstport type="pcre2">^(53|88|123|135|137|138|139|389|445|464|636|3268|3269|5722|9389|49[1-9]\d{2}|5\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5])$</dstport>
+    <description>pfSense blocked Windows AD/RPC connection from $(srcip) to DC01 $(dstip):$(dstport)</description>
+    <group>firewall_drop,pfsense,low_noise,</group>
+  </rule>
+
+  <!-- Exclude Wazuh Agent telemetry/enrollment retries to SOC-VM-0 (10.10.40.20:1514/1515/514) -->
+  <rule id="100325" level="3">
+    <if_sid>100310</if_sid>
+    <dstip>10.10.40.20</dstip>
+    <dstport type="pcre2">^(514|1514|1515)$</dstport>
+    <description>pfSense blocked Wazuh agent channel packet from $(srcip) to SOC $(dstip):$(dstport)</description>
+    <group>firewall_drop,pfsense,low_noise,</group>
+  </rule>
+
+  <!-- Exclude out-of-state non-SYN TCP packets (PA, A, FA, FPA, RA, R, SA) from expired firewall sessions -->
+  <rule id="100326" level="3">
+    <if_sid>100310</if_sid>
+    <regex type="pcre2">,tcp,\d+,[^,]+,[^,]+,\d+,\d+,\d+,(?:PA|A|FA|FPA|RA|R|SA),</regex>
+    <description>pfSense dropped out-of-state established/closing TCP packet from $(srcip) to $(dstip):$(dstport)</description>
+    <group>firewall_drop,pfsense,low_noise,</group>
+  </rule>
+
+  <!-- Candidate unicast service-port block (only reached when none of 100312/100313/100315/100318/100324/100325/100326 matched) -->
+  <rule id="100319" level="3">
+    <if_sid>100310</if_sid>
+    <description>pfSense firewall blocked unicast connection from $(srcip) to $(dstip):$(dstport)</description>
+    <group>firewall_drop,pfsense,</group>
+  </rule>
+
+  <!-- B4: DMZ-to-Internal Lateral Movement / Pivot Attempt Blocked by pfSense (child of clean unicast candidate 100319) -->
+  <rule id="100316" level="6">
+    <if_sid>100319</if_sid>
+    <srcip>10.10.50.0/24</srcip>
+    <dstip>10.10.0.0/16</dstip>
+    <description>pfSense DMZ segmentation block: unauthorized pivot attempt from DMZ $(srcip) to Internal $(dstip):$(dstport)</description>
+    <mitre>
+      <id>T1021</id>
+    </mitre>
+    <group>firewall_drop,pfsense,lateral_movement,dmz_pivot,</group>
+  </rule>
+
+  <rule id="100317" level="10" frequency="3" timeframe="60" ignore="60">
+    <if_matched_sid>100316</if_matched_sid>
+    <same_source_ip />
+    <description>DMZ-to-Internal lateral movement / pivot scan blocked by pfSense from $(srcip) toward $(dstip)</description>
+    <mitre>
+      <id>T1021</id>
+      <id>T1046</id>
+    </mitre>
+    <group>firewall_drop,pfsense,lateral_movement,dmz_pivot,pci_dss_11.4,</group>
+  </rule>
+
+  <!-- B1: Port Scan Correlation watching ONLY clean unicast candidate 100319 -->
+  <rule id="100314" level="12" frequency="8" timeframe="60" ignore="60">
+    <if_matched_sid>100319</if_matched_sid>
+    <same_source_ip />
+    <different_dstport />
+    <description>pfSense firewall: port scan detected (multiple blocked ports) from $(srcip)</description>
+    <mitre>
+      <id>T1046</id>
+    </mitre>
+    <group>firewall_drop,pfsense,recon,port_scan,pci_dss_11.4,</group>
+  </rule>
+
+  <!-- pfSense Configuration Change -->
+  <rule id="100320" level="5">
+    <decoded_as>pfsense-config</decoded_as>
+    <description>pfSense configuration change by $(srcuser): $(extra_data)</description>
+    <group>pfsense,configuration_changed,</group>
+  </rule>
+
+  <!-- pfSense Login / Auth -->
+  <rule id="100321" level="5">
+    <decoded_as>pfsense-auth</decoded_as>
+    <description>pfSense authentication event for user $(dstuser)</description>
+    <group>pfsense,authentication_success,</group>
+  </rule>
+
+  <rule id="100322" level="8">
+    <if_sid>100321</if_sid>
+    <match>Authentication error|FAILED LOGIN</match>
+    <description>pfSense authentication failure for user $(dstuser) from $(srcip)</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>pfsense,authentication_failed,</group>
+  </rule>
+
+  <!-- pfSense Gateway Alarm -->
+  <rule id="100323" level="7">
+    <decoded_as>pfsense-gateway</decoded_as>
+    <status>down</status>
+    <description>pfSense gateway $(pfsense.gateway) ($(dstip)) is DOWN</description>
+    <group>pfsense,availability,</group>
+  </rule>
+
+</group>
+<!-- END PFSENSE_SURICATA_RULES -->
+
+<!-- BEGIN AGENT_SILENCE_RULES -->
+<group name="local,ossec,agent_silence,defense_evasion,">
+  <!-- D1: Silent Log Source / Wazuh Agent Disconnected Escalation (MITRE T1562.001) -->
+  <rule id="100401" level="10">
+    <if_sid>504</if_sid>
+    <description>Wazuh agent disconnected / silent log source detected on $(agent.name) — potential defense evasion or agent tampering</description>
+    <mitre>
+      <id>T1562.001</id>
+    </mitre>
+    <group>agent_silence,defense_evasion,availability,pci_dss_10.6.1,</group>
+  </rule>
+</group>
+<!-- END AGENT_SILENCE_RULES -->
+
+<!-- BEGIN SYSMON_OS_BASELINE_RULES -->
+<group name="local,sysmon,windows,low_noise,">
+  <!-- Sysmon-Modular / Sigma Standard Exclusion: PowerShell AppLocker/CLM startup probe & Windows servicing temp files -->
+  <rule id="100410" level="2">
+    <if_sid>92213</if_sid>
+    <field name="win.eventdata.image" type="pcre2">(?i)^[c-z]:\\\\(?:Windows\\\\(?:System32|SysWOW64)\\\\WindowsPowerShell\\\\v1\.0\\\\powershell\.exe|Program Files\\\\PowerShell\\\\\d+\\\\pwsh\.exe)$</field>
+    <field name="win.eventdata.targetFilename" type="pcre2">(?i)\\\\AppData\\\\Local\\\\Temp\\\\__PSScriptPolicyTest_[A-Za-z0-9_]+\.[A-Za-z0-9]+\.psm?1$</field>
+    <description>Windows PowerShell built-in AppLocker/CLM script policy self-test file ($(win.eventdata.targetFilename))</description>
+    <group>sysmon_event_11,low_noise,</group>
+  </rule>
+</group>
+<!-- END SYSMON_OS_BASELINE_RULES -->

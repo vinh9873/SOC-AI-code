@@ -1,0 +1,20 @@
+<!-- Merge into Wazuh Manager /var/ossec/etc/ossec.conf -->
+<!-- 1. Enable JSON archive logging (required by Vector pipeline) under <global>:
+        <logall_json>yes</logall_json>
+     2. Add UDP 514 Syslog receiver for pfSense / Firewall / Network sensors (replace allowed-ips with your firewall/management CIDR): -->
+<ossec_config>
+  <remote>
+    <connection>syslog</connection>
+    <port>514</port>
+    <protocol>udp</protocol>
+    <allowed-ips>10.10.40.0/24</allowed-ips>
+    <local_ip>0.0.0.0</local_ip>
+  </remote>
+</ossec_config>
+
+<!-- Endpoint Requirement for Custom Active Response (!soc-isolate-host.sh / !soc-isolate-host.cmd):
+     On each Linux endpoint (/var/ossec/etc/local_internal_options.conf) and
+     Windows endpoint (C:\Program Files (x86)\ossec-agent\local_internal_options.conf), ensure:
+       wazuh_command.remote_commands=1
+       logcollector.remote_commands=1
+-->

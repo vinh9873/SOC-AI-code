@@ -1,0 +1,10 @@
+[Unit]
+Description=Check SOC Docker bridge address periodically
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

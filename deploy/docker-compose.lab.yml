@@ -1,0 +1,617 @@
+name: soc-ai
+
+services:
+  opa:
+    image: openpolicyagent/opa:1.21.1@sha256:3990b950cfd62284d7bd86a32ee1d76f18f5d3364c8e83f8b9b82f1ff19f7498
+    command: ["run", "--server", "--addr", "0.0.0.0:8181", "/policy"]
+    volumes:
+      - ../policy:/policy:ro
+    expose:
+      - "8181"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  soc-api:
+    image: soc-ai-api:0.1.0
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    environment:
+      SOC_API_KEYS: ${SOC_API_KEYS:?Run deploy/init-env.ps1 first}
+      SOC_ADMIN_API_KEYS: ${SOC_ADMIN_API_KEYS:?Run deploy/init-env.ps1 first}
+      SOC_APPROVER_API_KEYS: ${SOC_APPROVER_API_KEYS:-}
+      SOC_SIGNING_KEY: ${SOC_SIGNING_KEY:?Run deploy/init-env.ps1 first}
+      SOC_REDACTION_SALT: ${SOC_REDACTION_SALT:?Run deploy/init-env.ps1 first}
+      SOC_LLM_PROVIDER: ${SOC_LLM_PROVIDER:-heuristic}
+      SOC_LLM_BASE_URL: ${SOC_LLM_BASE_URL:-}
+      SOC_LLM_API_KEY: ${SOC_LLM_API_KEY:-}
+      SOC_LLM_MODEL: ${SOC_LLM_MODEL:-}
+      SOC_LLM_TIMEOUT: ${SOC_LLM_TIMEOUT:-30}
+      SOC_LLM_REASONING_EFFORT: ${SOC_LLM_REASONING_EFFORT:-}
+      SOC_RATIONALE_LANG: ${SOC_RATIONALE_LANG:-vi}
+      SOC_PROMPT_FILE: ${SOC_PROMPT_FILE:-prompts/triage-v4.md}
+      SOC_TIERED_INFERENCE: ${SOC_TIERED_INFERENCE:-true}
+      SOC_DRY_RUN: ${SOC_DRY_RUN:-true}
+      SOC_DB_PATH: /state/soc_ai.db
+      SOC_LEDGER_JSONL: /state/soc_records.jsonl
+      SOC_POLICY_DIR: /app/policy
+      SOC_OPA_URL: http://opa:8181
+      SOC_BLOCKLIST_PATH: /state/blocklist.txt
+      SOC_KILL_FILE: /state/KILL
+      SOC_RATE_LIMIT_PER_HOUR: ${SOC_RATE_LIMIT_PER_HOUR:-20}
+      SOC_DEFAULT_BLOCK_TTL_HOURS: ${SOC_DEFAULT_BLOCK_TTL_HOURS:-24}
+      SOC_AUDIT_SAMPLE_PCT: ${SOC_AUDIT_SAMPLE_PCT:-10}
+      SOC_PROPOSAL_TTL_AUTO_S: ${SOC_PROPOSAL_TTL_AUTO_S:-1800}
+      SOC_PROPOSAL_TTL_APPROVAL_S: ${SOC_PROPOSAL_TTL_APPROVAL_S:-86400}
+      SOC_SERVICE_VERSION: ${SOC_SERVICE_VERSION:-0.1.0}
+      SOC_WAZUH_API_URL: ${SOC_WAZUH_API_URL:-https://wazuh.manager:55000}
+      SOC_WAZUH_API_USER: ${SOC_WAZUH_API_USER:-wazuh-wui}
+      SOC_WAZUH_API_PASSWORD: ${WAZUH_API_PASSWORD:-MyS3cr37P450r.*-}
+      SOC_WAZUH_MANAGER_IP: ${SOC_WAZUH_MANAGER_IP:-10.10.40.20}
+      SOC_WAZUH_KEEPALIVE_MAX_AGE_S: ${SOC_WAZUH_KEEPALIVE_MAX_AGE_S:-45}
+    depends_on:
+      - opa
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - soc_state:/state
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  kafka:
+    image: apache/kafka:3.9.0@sha256:fbc7d7c428e3755cf36518d4976596002477e4c052d1f80b5b9eafd06d0fff2f
+    profiles: [pipeline, full]
+    cpus: 2.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_CONNECTIONS_MAX_IDLE_MS: "2147483647"
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 30s
+      timeout: 30s
+      retries: 18
+      start_period: 90s
+    restart: unless-stopped
+
+  kafka-init:
+    image: apache/kafka:3.9.0@sha256:fbc7d7c428e3755cf36518d4976596002477e4c052d1f80b5b9eafd06d0fff2f
+    profiles: [pipeline, full]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "/opt/soc/kafka-init.sh"]
+    volumes:
+      - ./kafka-init.sh:/opt/soc/kafka-init.sh:ro
+    restart: "no"
+
+  soc-opensearch:
+    image: opensearchproject/opensearch:3.2.0@sha256:eab536fd3e19f208e07b65ac8ee6c4bde9b02cb6f191ace87569f922e14b802a
+    profiles: [pipeline, full]
+    hostname: soc-opensearch
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms1g -Xmx1g"
+      bootstrap.memory_lock: "true"
+      node.store.allow_mmap: "false"
+      path.repo: /mnt/snapshots
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - soc_opensearch_data:/usr/share/opensearch/data
+      - ../backups/soc-opensearch-snapshots:/mnt/snapshots
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health | grep -Eq '\"status\":\"(yellow|green)\"'"]
+      interval: 10s
+      timeout: 10s
+      retries: 24
+      start_period: 300s
+    restart: unless-stopped
+
+  vector:
+    image: timberio/vector:0.45.0-alpine@sha256:385f534a0bad5bb58a06c3a261ad7b5a2b170ce2f1f035d32019503c23e8fc07
+    profiles: [pipeline, full]
+    command: ["--config", "/etc/vector/vector.yaml"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    volumes:
+      - ../pipeline/vector/vector.yaml:/etc/vector/vector.yaml:ro
+      - ../pipeline/samples:/var/log/soc-samples:ro
+      - wazuh_logs:/var/ossec/logs:ro
+      - vector_data:/var/lib/vector
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      soc-opensearch:
+        condition: service_healthy
+    restart: unless-stopped
+
+  grouper:
+    image: soc-ai-grouper:0.1.0
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.grouper
+    profiles: [pipeline, full]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SOC_GROUPER_CONSUMER_GROUP: soc-grouper-v1
+      SOC_GROUPER_AUTO_OFFSET_RESET: latest
+      # Direct mode proves automatic AI triage in the isolated lab only.
+      # Production routing must use the authenticated Shuffle webhook.
+      SOC_GROUPER_DIRECT_LAB: ${SOC_GROUPER_DIRECT_LAB:-true}
+      SOC_DRY_RUN: ${SOC_DRY_RUN:-true}
+      SOC_TRIAGE_URL: http://soc-api:8080/v1/triage
+      SOC_TRIAGE_API_KEY: ${SOC_API_KEYS:?Run deploy/init-env.ps1 first}
+      SOC_GROUPER_SHUFFLE_WEBHOOK: ${SOC_GROUPER_SHUFFLE_WEBHOOK:-}
+      SOC_GROUPER_WEBHOOK_KEY: ${SOC_GROUPER_WEBHOOK_KEY:-}
+      SOC_GROUPER_OUTCOME_URL: http://workflow-bridge:8090/v1/outcomes
+      SOC_GROUPER_OUTCOME_KEY: ${SOC_WORKFLOW_KEY:-}
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      soc-api:
+        condition: service_started
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  oncall-notifier:
+    image: soc-ai-oncall:0.1.0
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.oncall
+    profiles: [full]
+    # Wazuh owns alerts.json as 999:999 with mode 0640 in this lab.
+    group_add: ["${WAZUH_LOG_GID:-999}"]
+    environment:
+      SOC_WAZUH_ALERT_FILE: /var/ossec/logs/alerts/alerts.json
+      SOC_ONCALL_DB_PATH: /state/oncall.db
+      SOC_ONCALL_ALIAS: SOC-Lab-Primary
+      SOC_ONCALL_REPLAY_FROM_START: "false"
+      SOC_ONCALL_DEADMAN_ONLY: ${SOC_ONCALL_DEADMAN_ONLY:-true}
+      SOC_AI_HEALTH_URL: http://soc-api:8080/healthz
+      SOC_DEADMAN_THRESHOLD_SEC: ${SOC_DEADMAN_THRESHOLD_SEC:-120}
+      SOC_CRITICAL_SHUFFLE_WEBHOOK: ${SOC_CRITICAL_SHUFFLE_WEBHOOK:-}
+      SOC_CRITICAL_SHUFFLE_KEY: ${SOC_CRITICAL_SHUFFLE_KEY:-}
+      SOC_CRITICAL_OUTCOME_URL: http://workflow-bridge:8090/v1/outcomes
+      SOC_CRITICAL_OUTCOME_KEY: ${SOC_WORKFLOW_KEY:-}
+      # External delivery stays off until selected channel credentials are configured.
+      SOC_NOTIFY_EXTERNAL: ${SOC_NOTIFY_EXTERNAL:-false}
+      SOC_ONCALL_CHANNELS: ${SOC_ONCALL_CHANNELS:-telegram,gmail}
+      SOC_TELEGRAM_BOT_TOKEN: ${SOC_TELEGRAM_BOT_TOKEN:-}
+      SOC_TELEGRAM_CHAT_ID: ${SOC_TELEGRAM_CHAT_ID:-}
+      SOC_GMAIL_CLIENT_ID: ${SOC_GMAIL_CLIENT_ID:-}
+      SOC_GMAIL_CLIENT_SECRET: ${SOC_GMAIL_CLIENT_SECRET:-}
+      SOC_GMAIL_REFRESH_TOKEN: ${SOC_GMAIL_REFRESH_TOKEN:-}
+      SOC_GMAIL_SENDER: ${SOC_GMAIL_SENDER:-}
+      SOC_GMAIL_RECIPIENT: ${SOC_GMAIL_RECIPIENT:-}
+      SOC_GMAIL_MODE: ${SOC_GMAIL_MODE:-oauth}
+      SOC_GMAIL_APP_PASSWORD_FILE: ${SOC_GMAIL_APP_PASSWORD_FILE:-/run/secrets/soc-gmail-app-password}
+    volumes:
+      - wazuh_logs:/var/ossec/logs:ro
+      - oncall_state:/state
+      - ${SOC_GMAIL_APP_PASSWORD_HOST_FILE:-/root/soc-ai-credentials/gmail-app-password.txt}:/run/secrets/soc-gmail-app-password:ro
+    depends_on:
+      wazuh.manager:
+        condition: service_started
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  workflow-bridge:
+    image: soc-ai-workflow:0.1.0
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.workflow
+    profiles: [workflow]
+    ports:
+      - "127.0.0.1:8090:8090"
+      - "172.17.0.1:8090:8090"
+    environment:
+      SOC_WORKFLOW_KEY: ${SOC_WORKFLOW_KEY:-}
+      SOC_API_KEYS: ${SOC_API_KEYS:?Run deploy/init-env.ps1 first}
+      SOC_APPROVER_API_KEYS: ${SOC_APPROVER_API_KEYS:-}
+      SOC_API_URL: http://soc-api:8080
+      SOC_THEHIVE_URL: http://thehive:9000
+      SOC_THEHIVE_KEY_FILE: /run/secrets/thehive-service-key
+      SOC_WORKFLOW_DB: /state/workflows.db
+      SOC_OPERATING_MODE: ${SOC_OPERATING_MODE:-enterprise}
+      SOC_INCIDENT_MERGE_SEC: ${SOC_INCIDENT_MERGE_SEC:-3600}
+      SOC_LDAP_HOST: dc01.soclabs.local
+      SOC_LDAP_CA_FILE: /run/certs/soc-lab-ldaps-ca.pem
+      SOC_GMAIL_SENDER: ${SOC_GMAIL_SENDER:-}
+      SOC_GMAIL_RECIPIENT: ${SOC_GMAIL_RECIPIENT:-}
+      SOC_GMAIL_APP_PASSWORD_FILE: ${SOC_GMAIL_APP_PASSWORD_FILE:-/run/secrets/soc-gmail-app-password}
+    volumes:
+      - ${SOC_THEHIVE_KEY_HOST_FILE:-/root/soc-ai-credentials/thehive-service-key.txt}:/run/secrets/thehive-service-key:ro
+      - ${SOC_GMAIL_APP_PASSWORD_HOST_FILE:-/root/soc-ai-credentials/gmail-app-password.txt}:/run/secrets/soc-gmail-app-password:ro
+      - workflow_state:/state
+      - ./ldap/certs/soc-lab-ldaps-ca.pem:/run/certs/soc-lab-ldaps-ca.pem:ro
+    extra_hosts:
+      - "dc01.soclabs.local:10.10.20.10"
+    depends_on:
+      - soc-api
+      - thehive
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  wazuh-certs-generator:
+    image: wazuh/wazuh-certs-generator:0.0.4@sha256:f3d041b595cf895fcd9395a24d6cf8bbcbd42573e50e3807d3e77ce147596d37
+    profiles: [full]
+    hostname: wazuh-certs-generator
+    entrypoint: ["/bin/sh", "-c", "if [ -f /certificates/root-ca.pem ] && [ -f /certificates/wazuh.indexer.pem ]; then echo 'Existing Wazuh TLS certificates found; skipping regeneration.'; exit 0; fi; exec /entrypoint.sh"]
+    environment:
+      CERT_TOOL_VERSION: "4.14"
+    volumes:
+      - ./wazuh/certs:/certificates
+      - ./wazuh/config/certs.yml:/config/certs.yml:ro
+    restart: "no"
+
+  wazuh.manager:
+    image: wazuh/wazuh-manager:4.14.9@sha256:089bd8699120ede81b93fc14e5c9918ce79a8ed732aae2146a17062d5c34caa4
+    profiles: [full]
+    cpus: 1.0
+    hostname: wazuh.manager
+    restart: unless-stopped
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 655360
+        hard: 655360
+    ports:
+      - "${WAZUH_AGENT_BIND_ADDRESS:-127.0.0.1}:1514:1514"
+      - "${WAZUH_AGENT_BIND_ADDRESS:-127.0.0.1}:1515:1515"
+      - "${WAZUH_AGENT_BIND_ADDRESS:-127.0.0.1}:514:514/udp"
+      - "127.0.0.1:55000:55000"
+    environment:
+      INDEXER_URL: https://wazuh.indexer:9200
+      INDEXER_USERNAME: admin
+      INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD:-SecretPassword}
+      FILEBEAT_SSL_VERIFICATION_MODE: full
+      SSL_CERTIFICATE_AUTHORITIES: /etc/ssl/root-ca.pem
+      SSL_CERTIFICATE: /etc/ssl/filebeat.pem
+      SSL_KEY: /etc/ssl/filebeat.key
+      API_USERNAME: wazuh-wui
+      API_PASSWORD: ${WAZUH_API_PASSWORD:-MyS3cr37P450r.*-}
+    volumes:
+      - wazuh_api_configuration:/var/ossec/api/configuration
+      - wazuh_etc:/var/ossec/etc
+      - wazuh_logs:/var/ossec/logs
+      - wazuh_queue:/var/ossec/queue
+      - wazuh_var_multigroups:/var/ossec/var/multigroups
+      - wazuh_integrations:/var/ossec/integrations
+      - wazuh_active_response:/var/ossec/active-response/bin
+      - wazuh_agentless:/var/ossec/agentless
+      - wazuh_wodles:/var/ossec/wodles
+      - filebeat_etc:/etc/filebeat
+      - filebeat_var:/var/lib/filebeat
+      - ./wazuh/certs/root-ca-manager.pem:/etc/ssl/root-ca.pem:ro
+      - ./wazuh/certs/wazuh.manager.pem:/etc/ssl/filebeat.pem:ro
+      - ./wazuh/certs/wazuh.manager-key.pem:/etc/ssl/filebeat.key:ro
+    depends_on:
+      wazuh-certs-generator:
+        condition: service_completed_successfully
+      wazuh.indexer:
+        condition: service_started
+
+  wazuh.indexer:
+    image: wazuh/wazuh-indexer:4.14.9@sha256:f07cf8d717bc70a58f450229218c0cb025b4c64e588c9f46662c0686806dfa98
+    profiles: [full]
+    cpus: 2.0
+    hostname: wazuh.indexer
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9200:9200"
+    environment:
+      OPENSEARCH_JAVA_OPTS: "-Xms1g -Xmx1g"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - wazuh_indexer_data:/var/lib/wazuh-indexer
+      - ./wazuh/certs/root-ca.pem:/usr/share/wazuh-indexer/config/certs/root-ca.pem:ro
+      - ./wazuh/certs/wazuh.indexer-key.pem:/usr/share/wazuh-indexer/config/certs/wazuh.indexer.key:ro
+      - ./wazuh/certs/wazuh.indexer.pem:/usr/share/wazuh-indexer/config/certs/wazuh.indexer.pem:ro
+      - ./wazuh/certs/admin.pem:/usr/share/wazuh-indexer/config/certs/admin.pem:ro
+      - ./wazuh/certs/admin-key.pem:/usr/share/wazuh-indexer/config/certs/admin-key.pem:ro
+      - ./wazuh/config/wazuh_indexer.yml:/usr/share/wazuh-indexer/config/opensearch.yml:ro
+      - ./wazuh/config/internal_users.yml:/usr/share/wazuh-indexer/config/opensearch-security/internal_users.yml:ro
+    depends_on:
+      wazuh-certs-generator:
+        condition: service_completed_successfully
+
+  wazuh.dashboard:
+    image: wazuh/wazuh-dashboard:4.14.9@sha256:dcb4f0faada12143a94822126f6eadd61a7d331047c783659f25cc1c773ec298
+    profiles: [full]
+    cpus: 1.0
+    hostname: wazuh.dashboard
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5601:5601"
+    environment:
+      INDEXER_USERNAME: admin
+      INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD:-SecretPassword}
+      WAZUH_API_URL: https://wazuh.manager
+      DASHBOARD_USERNAME: kibanaserver
+      DASHBOARD_PASSWORD: kibanaserver
+      API_USERNAME: wazuh-wui
+      API_PASSWORD: ${WAZUH_API_PASSWORD:-MyS3cr37P450r.*-}
+    volumes:
+      - ./wazuh/certs/wazuh.dashboard.pem:/usr/share/wazuh-dashboard/certs/wazuh-dashboard.pem:ro
+      - ./wazuh/certs/wazuh.dashboard-key.pem:/usr/share/wazuh-dashboard/certs/wazuh-dashboard-key.pem:ro
+      - ./wazuh/certs/root-ca.pem:/usr/share/wazuh-dashboard/certs/root-ca.pem:ro
+      - ./wazuh/config/opensearch_dashboards.yml:/usr/share/wazuh-dashboard/config/opensearch_dashboards.yml:ro
+      - wazuh_dashboard_config:/usr/share/wazuh-dashboard/data/wazuh/config
+      - wazuh_dashboard_custom:/usr/share/wazuh-dashboard/plugins/wazuh/public/assets/custom
+    depends_on:
+      wazuh.indexer:
+        condition: service_started
+      wazuh.manager:
+        condition: service_started
+
+  shuffle-opensearch:
+    image: opensearchproject/opensearch:3.2.0@sha256:eab536fd3e19f208e07b65ac8ee6c4bde9b02cb6f191ace87569f922e14b802a
+    profiles: [full]
+    hostname: shuffle-opensearch
+    cpus: 1.0
+    environment:
+      OPENSEARCH_JAVA_OPTS: "-Xms1g -Xmx1g"
+      bootstrap.memory_lock: "true"
+      DISABLE_PERFORMANCE_ANALYZER_AGENT_CLI: "true"
+      cluster.initial_master_nodes: shuffle-opensearch
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+      cluster.name: shuffle-cluster
+      node.name: shuffle-opensearch
+      node.store.allow_mmap: "false"
+      discovery.seed_hosts: shuffle-opensearch
+      OPENSEARCH_INITIAL_ADMIN_PASSWORD: ${SHUFFLE_OPENSEARCH_PASSWORD:?Run deploy/init-env.ps1 first}
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - shuffle_database:/usr/share/opensearch/data
+    restart: unless-stopped
+
+  shuffle-backend:
+    image: ghcr.io/shuffle/shuffle-backend:2.2.1@sha256:0cc1775e48b7d94b7f16d0be713aa274ced52be24ad521beaaf58c67023fd2e5
+    profiles: [full]
+    hostname: backend
+    cpus: 1.0
+    ports:
+      - "127.0.0.1:5001:5001"
+      # Orborus starts workers on Docker's default bridge. Expose the backend
+      # on that bridge only so those workers can call it without public access.
+      - "172.17.0.1:5001:5001"
+    volumes:
+      - "${SOC_DOCKER_SOCKET_HOST_PATH:-//./pipe/docker_engine}:/var/run/docker.sock"
+      - shuffle_apps:/shuffle-apps
+      - shuffle_files:/shuffle-files
+    environment:
+      SHUFFLE_ENCRYPTION_MODIFIER: ${SHUFFLE_ENCRYPTION_MODIFIER:?Run deploy/init-env.ps1 first}
+      SHUFFLE_OPENSEARCH_URL: https://shuffle-opensearch:9200
+      SHUFFLE_OPENSEARCH_USERNAME: admin
+      SHUFFLE_OPENSEARCH_PASSWORD: ${SHUFFLE_OPENSEARCH_PASSWORD:?Run deploy/init-env.ps1 first}
+      SHUFFLE_OPENSEARCH_SKIPSSL_VERIFY: "true"
+      SHUFFLE_APP_HOTLOAD_FOLDER: /shuffle-apps
+      SHUFFLE_FILE_LOCATION: /shuffle-files
+      SHUFFLE_DEFAULT_USERNAME: ${SHUFFLE_DEFAULT_USERNAME:-}
+      SHUFFLE_DEFAULT_PASSWORD: ${SHUFFLE_DEFAULT_PASSWORD:-}
+    depends_on:
+      shuffle-opensearch:
+        condition: service_started
+    restart: unless-stopped
+
+  shuffle-frontend:
+    image: ghcr.io/shuffle/shuffle-frontend:2.2.1@sha256:0561dd421382f70d15cada11a324b40762f0930522fcc1b51edcce9c87cc0f00
+    profiles: [full]
+    ports:
+      - "127.0.0.1:3001:80"
+    environment:
+      BACKEND_HOSTNAME: backend
+    depends_on:
+      - shuffle-backend
+    restart: unless-stopped
+
+  shuffle-orborus:
+    image: ghcr.io/shuffle/shuffle-orborus:2.2.1@sha256:3519810b3ca4fe568acefdf15ce6f2deba0ae6f0ff6b84412354d59d663dff31
+    profiles: [full]
+    cpus: 1.0
+    hostname: shuffle-orborus
+    volumes:
+      - "${SOC_DOCKER_SOCKET_HOST_PATH:-//./pipe/docker_engine}:/var/run/docker.sock"
+    environment:
+      SHUFFLE_APP_SDK_TIMEOUT: "300"
+      ENVIRONMENT_NAME: Shuffle
+      ORG_ID: Shuffle
+      BASE_URL: http://172.17.0.1:5001
+      DOCKER_API_VERSION: "1.40"
+      SHUFFLE_PASS_WORKER_PROXY: "true"
+      SHUFFLE_PASS_APP_PROXY: "true"
+      SHUFFLE_STATS_DISABLED: "true"
+      SHUFFLE_LOGS_DISABLED: "true"
+      SHUFFLE_ORBORUS_EXECUTION_CONCURRENCY: "4"
+      SHUFFLE_WORKER_IMAGE: ghcr.io/shuffle/shuffle-worker:2.2.1@sha256:9541c1fef2bc8511727610b565adbd0f7c817c53afee2dd9fef6aad8a971ffb1
+      SHUFFLE_ENCRYPTION_MODIFIER: ${SHUFFLE_ENCRYPTION_MODIFIER:?Run deploy/init-env.ps1 first}
+    depends_on:
+      - shuffle-backend
+    restart: unless-stopped
+
+  cortex-elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.23@sha256:b6339612c7c680390be5c5472456a84ffbd6881e0216922ab3597c9c573950db
+    profiles: [full]
+    cpus: 1.0
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms1g -Xmx1g"
+    volumes:
+      - cortex_es_data:/usr/share/elasticsearch/data
+    restart: unless-stopped
+
+  cortex:
+    image: thehiveproject/cortex:4.1.0@sha256:a8706639ad20f9958ed355cabefc24b52669f7d0882fe1d6476197ad39b4ffcf
+    profiles: [full]
+    cpus: 1.0
+    command:
+      - --es-uri
+      - http://cortex-elasticsearch:9200
+      - --job-directory
+      - /tmp/cortex-jobs
+      - --docker-job-directory
+      - ${CORTEX_DOCKER_JOB_DIRECTORY:?Run deploy/init-env.ps1 first}
+    ports:
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - "${SOC_CORTEX_DOCKER_SOCKET_BIND:-//./pipe/docker_engine://./pipe/docker_engine}"
+      - ../state/cortex-jobs:/tmp/cortex-jobs
+    depends_on:
+      - cortex-elasticsearch
+    restart: unless-stopped
+
+  thehive-cassandra:
+    image: cassandra:4.1.12@sha256:b755310b1f5c8761a538eafe0b81326ed1fc4b8cd3da14d8d37609a9e4d73bd7
+    profiles: [full]
+    hostname: thehive-cassandra
+    cpus: 1.0
+    environment:
+      CASSANDRA_CLUSTER_NAME: TheHive
+      CASSANDRA_AUTHENTICATOR: AllowAllAuthenticator
+      CASSANDRA_NUM_TOKENS: 4
+      HEAP_NEWSIZE: 256M
+      MAX_HEAP_SIZE: 1G
+    volumes:
+      - thehive_cassandra_data:/var/lib/cassandra
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'describe keyspaces' || exit 1"]
+      start_period: 300s
+      interval: 10s
+      timeout: 10s
+      retries: 24
+    restart: unless-stopped
+
+  thehive-elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.23@sha256:b6339612c7c680390be5c5472456a84ffbd6881e0216922ab3597c9c573950db
+    profiles: [full]
+    hostname: thehive-elasticsearch
+    cpus: 1.0
+    environment:
+      discovery.type: single-node
+      cluster.name: thehive
+      thread_pool.search.queue_size: 100000
+      thread_pool.write.queue_size: 100000
+      bootstrap.memory_lock: "true"
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms1g -Xmx1g"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - thehive_es_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f -s http://localhost:9200/_cat/health || exit 1"]
+      start_period: 300s
+      interval: 10s
+      timeout: 10s
+      retries: 24
+    restart: unless-stopped
+
+  thehive:
+    image: strangebee/thehive:5.8.1@sha256:c888217a16629b68ba15562da953dced216e5a14d7f8c263e1fda3f43fcee0ea
+    profiles: [full]
+    hostname: thehive
+    cpus: 1.5
+    command: ["--no-config", "--no-config-secret"]
+    environment:
+      JAVA_OPTS: "-Xms1g -Xmx1g -XX:ReservedCodeCacheSize=256m"
+    ports:
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - ./thehive/config/application.conf:/etc/thehive/application.conf:ro
+      - ./thehive/config/secret.conf:/etc/thehive/secret.conf:ro
+      - thehive_files:/opt/thp/thehive/files
+    depends_on:
+      thehive-elasticsearch:
+        condition: service_healthy
+      thehive-cassandra:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  soc_state:
+  oncall_state:
+  workflow_state:
+  kafka_data:
+  soc_opensearch_data:
+  vector_data:
+  wazuh_api_configuration:
+  wazuh_etc:
+  wazuh_logs:
+  wazuh_queue:
+  wazuh_var_multigroups:
+  wazuh_integrations:
+  wazuh_active_response:
+  wazuh_agentless:
+  wazuh_wodles:
+  filebeat_etc:
+  filebeat_var:
+  wazuh_indexer_data:
+  wazuh_dashboard_config:
+  wazuh_dashboard_custom:
+  shuffle_database:
+  shuffle_apps:
+  shuffle_files:
+  cortex_es_data:
+  thehive_cassandra_data:
+  thehive_es_data:
+  thehive_files:

@@ -1,0 +1,48 @@
+{
+  "format": "soc-workflow-contracts-v1",
+  "note": "These are platform-neutral workflow contracts, not importable Shuffle exports. Export the final JSON from the organization's pinned Shuffle release after configuring SSO, secrets, and webhooks.",
+  "workflows": [
+    {
+      "id": "WF-01",
+      "name": "triage-and-route",
+      "trigger": "grouper_webhook",
+      "steps": ["validate AlertGroup", "deduplicate group_id", "enrich with Cortex and CMDB", "POST /v1/triage", "branch only on route"],
+      "enrichment_guards": ["MISP warninglist matches are advisory only; an RFC1918 match must not auto-close or suppress a lab/internal-source alert", "Lab Yara marker results must never be used as production malware evidence", "Analyzer timeout or failure retains the source alert and escalates to an analyst"],
+      "routes": {"auto_close": "close case and audit sample", "auto_action": "WF-03", "await_approval": "WF-02", "escalate": "create analyst case"},
+      "failure": "escalate and preserve request_id/group_id"
+    },
+    {
+      "id": "WF-02",
+      "name": "approval",
+      "trigger": "WF-01 approval_required",
+      "steps": ["show evidence, action, target, TTL, risk, policy reasons, injection flag", "resolve approver through SSO", "wait at most 24 hours"],
+      "routes": {"approved": "WF-03 with approval identity and ticket", "rejected_or_expired": "analyst escalation"}
+    },
+    {
+      "id": "WF-03",
+      "name": "execute-action",
+      "trigger": "WF-01 auto_action or WF-02 approved",
+      "steps": ["POST /v1/actions/execute", "update case from returned status", "notify on failure or denial"],
+      "failure": "analyst escalation"
+    },
+    {
+      "id": "WF-04",
+      "name": "expiry-notify",
+      "trigger": "executor expiry/revert event",
+      "steps": ["update case timeline", "notify on revert failure", "open on-call ticket after repeated failure"]
+    },
+    {
+      "id": "WF-05",
+      "name": "critical-fast-path",
+      "trigger": "Wazuh critical alert webhook, level 12+",
+      "steps": ["notify on-call immediately", "create case"],
+      "independent_of": ["AI", "grouper", "Kafka"]
+    },
+    {
+      "id": "WF-06",
+      "name": "label-feedback",
+      "trigger": "case closed by analyst",
+      "steps": ["store reviewed verdict label", "update rule precision statistics", "add eligible sample to reviewed golden-set workflow"]
+    }
+  ]
+}

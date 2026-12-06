@@ -1,0 +1,499 @@
+data_dir: /var/lib/vector
+
+sources:
+  sample_wazuh:
+    type: file
+    include:
+      - /var/log/soc-samples/*.jsonl
+    read_from: beginning
+    host_key: ""
+    max_line_bytes: 262144
+
+  wazuh_manager_alerts:
+    type: file
+    include:
+      - /var/ossec/logs/alerts/alerts.json
+    read_from: beginning
+    host_key: ""
+    max_line_bytes: 262144
+
+  wazuh_manager_archives:
+    type: file
+    include:
+      - /var/ossec/logs/archives/archives.json
+    read_from: beginning
+    host_key: ""
+    max_line_bytes: 262144
+
+  soc_soar_ledger:
+    type: file
+    include:
+      - /var/log/soc-state/soc_records.jsonl
+    read_from: beginning
+    host_key: ""
+    max_line_bytes: 262144
+
+transforms:
+  normalize_wazuh_archive:
+    type: remap
+    inputs: [wazuh_manager_archives]
+    drop_on_error: false
+    source: |
+      raw = string!(.message)
+      parsed, parse_error = parse_json(raw)
+      if parse_error != null || !is_object(parsed) {
+        . = {
+          "@timestamp": format_timestamp!(now(), format: "%+"),
+          "event": {"id": sha2(raw, variant: "SHA-256"), "original": raw, "dataset": "wazuh.archive"},
+          "soc": {"pipeline": {"parse_ok": false, "parse_error": "invalid_json"}}
+        }
+      } else {
+        . = parsed
+        inst_t = get(., ["data", "program", "install_time"]) ?? null
+        if is_string(inst_t) && strip_whitespace(string!(inst_t)) == "" {
+          del(.data.program.install_time)
+        }
+        ."@timestamp" = string(.timestamp) ?? format_timestamp!(now(), format: "%+")
+        .event = object(.event) ?? {}
+        .event.provider_id = string(.id) ?? ""
+        .event.id = sha2(raw, variant: "SHA-256")
+        .event.original = string(.full_log) ?? raw
+        .event.dataset = "wazuh.archive"
+        .host = object(.host) ?? {}
+        .host.name = string(.agent.name) ?? "unknown"
+        if (string(.location) ?? "") == "10.10.40.1" {
+          .host.name = "pfsense"
+        }
+        .soc = object(.soc) ?? {}
+        .soc.pipeline = {"parse_ok": true}
+        .soc.document_id = .event.id
+      }
+
+  route_wazuh_archive:
+    type: route
+    inputs: [normalize_wazuh_archive]
+    route:
+      valid: .soc.pipeline.parse_ok == true
+      invalid: .soc.pipeline.parse_ok == false
+
+  normalize_soar_ledger:
+    type: remap
+    inputs: [soc_soar_ledger]
+    drop_on_error: false
+    source: |
+      raw = string!(.message)
+      parsed, parse_error = parse_json(raw)
+      if parse_error != null || !is_object(parsed) {
+        . = {
+          "@timestamp": format_timestamp!(now(), format: "%+"),
+          "event": {"id": sha2(raw, variant: "SHA-256"), "original": raw, "dataset": "soc.soar_ledger"},
+          "soc": {"pipeline": {"parse_ok": false, "parse_error": "invalid_json"}}
+        }
+      } else {
+        . = parsed
+        ts_int = to_int(.ts) ?? null
+        if ts_int != null {
+          ."@timestamp" = format_timestamp!(from_unix_timestamp!(ts_int), format: "%+")
+        } else {
+          ."@timestamp" = format_timestamp!(now(), format: "%+")
+        }
+        .event = object(.event) ?? {}
+        .event.id = sha2(raw, variant: "SHA-256")
+        .event.dataset = "soc.soar_ledger"
+        .event.action = string(.kind) ?? "soar_record"
+        .host = object(.host) ?? {}
+        .host.name = "soc-vm-0"
+        .soc = object(.soc) ?? {}
+        .soc.document_id = .event.id
+        .soc.pipeline = {"parse_ok": true}
+      }
+
+  normalize_wazuh:
+    type: remap
+    inputs: [sample_wazuh, wazuh_manager_alerts]
+    drop_on_error: false
+    source: |
+      raw = string!(.message)
+      parsed, parse_error = parse_json(raw)
+      if parse_error != null || !is_object(parsed) {
+        . = {
+          "@timestamp": format_timestamp!(now(), format: "%+"),
+          "ecs": {"version": "8.17.0"},
+          "event": {
+            "id": sha2(raw, variant: "SHA-256"),
+            "original": raw,
+            "dataset": "wazuh.alert",
+            "category": ["intrusion_detection"],
+            "type": ["info"],
+            "action": "parse_failed",
+            "outcome": "unknown"
+          },
+          "soc": {
+            "pipeline": {"parse_ok": false, "parse_error": "invalid_json"}
+          }
+        }
+      } else {
+        . = parsed
+        inst_t = get(., ["data", "program", "install_time"]) ?? null
+        if is_string(inst_t) && strip_whitespace(string!(inst_t)) == "" {
+          del(.data.program.install_time)
+        }
+        .event = object(.event) ?? {}
+        .event.original = raw
+        .event.id = string(.id) ?? string(.event.id) ?? sha2(raw, variant: "SHA-256")
+        .event.dataset = string(.event.dataset) ?? "wazuh.alert"
+        .event.category = ["intrusion_detection"]
+        .event.type = ["info"]
+        .event.action = string(.rule.description) ?? string(.event.action) ?? "wazuh_alert"
+        .event.outcome = "unknown"
+        description = downcase(string(.rule.description) ?? "")
+        if contains(description, "fail") || contains(description, "invalid") || contains(description, "denied") {
+          .event.outcome = "failure"
+          .event.type = ["denied"]
+        } else if contains(description, "accepted") || contains(description, "success") {
+          .event.outcome = "success"
+          .event.type = ["allowed"]
+        }
+        ."@timestamp" = string(.timestamp) ?? string(."@timestamp") ?? format_timestamp!(now(), format: "%+")
+        .ecs = object(.ecs) ?? {"version": "8.17.0"}
+        .ecs.version = "8.17.0"
+        .host = object(.host) ?? {}
+        .host.name = string(.agent.name) ?? string(.host.name) ?? "unknown"
+        if (string(.location) ?? "") == "10.10.40.1" {
+          .host.name = "pfsense"
+        }
+        .source = object(.source) ?? {}
+        raw_sip = string(.data.srcip) ?? string(.data.win.eventdata.ipAddress) ?? string(.data.win.eventdata.sourceIp) ?? string(.source.ip) ?? ""
+        if starts_with(raw_sip, "::ffff:") {
+          raw_sip = replace(raw_sip, "::ffff:", "")
+        }
+        if raw_sip == "" || raw_sip == "-" || raw_sip == "::1" || raw_sip == "127.0.0.1" || raw_sip == "0.0.0.0" {
+          .source.ip = null
+        } else {
+          .source.ip = raw_sip
+        }
+        src_ws = string(.data.win.eventdata.workstationName) ?? string(.data.win.eventdata.workstation) ?? ""
+        if src_ws != "" && src_ws != "-" {
+          .source.hostname = src_ws
+        }
+        .destination = object(.destination) ?? {}
+        raw_dip = string(.data.dstip) ?? string(.data.win.eventdata.destinationIp) ?? string(.destination.ip) ?? ""
+        if starts_with(raw_dip, "::ffff:") {
+          raw_dip = replace(raw_dip, "::ffff:", "")
+        }
+        if raw_dip == "" || raw_dip == "-" || raw_dip == "::1" || raw_dip == "127.0.0.1" || raw_dip == "0.0.0.0" {
+          .destination.ip = null
+        } else {
+          .destination.ip = raw_dip
+        }
+        .user = object(.user) ?? {}
+        .user.name = string(.data.dstuser) ?? string(.data.srcuser) ?? string(.data.win.eventdata.subjectUserName) ?? string(.data.win.eventdata.targetUserName) ?? string(.user.name) ?? null
+        .rule = object(.rule) ?? {}
+        .rule.id = string(.rule.id) ?? string(.rule_id) ?? "unknown"
+        .soc = object(.soc) ?? {}
+        .soc.severity = to_int(.rule.level) ?? to_int(.soc.severity) ?? 0
+        # Source verification is assigned only by a trusted enrichment step.
+        .soc.src_verified = false
+        .soc.pipeline = {"parse_ok": true}
+      }
+
+  validate_contract:
+    type: remap
+    inputs: [normalize_wazuh]
+    source: |
+      if .soc.pipeline.parse_ok == true {
+        timestamp_value = get(., ["@timestamp"]) ?? null
+        event_id = get(., ["event", "id"]) ?? null
+        original = get(., ["event", "original"]) ?? null
+        dataset = get(., ["event", "dataset"]) ?? null
+        action = get(., ["event", "action"]) ?? null
+        outcome = get(., ["event", "outcome"]) ?? null
+        category = get(., ["event", "category"]) ?? null
+        event_type = get(., ["event", "type"]) ?? null
+        severity_value = get(., ["soc", "severity"]) ?? null
+        severity = to_int(severity_value) ?? -1
+        contract_invalid = !is_string(timestamp_value) || !is_string(event_id) || !is_string(original) ||
+          !is_string(dataset) || !is_string(action) || !is_string(outcome) ||
+          !is_array(category) || !is_array(event_type) ||
+          !is_integer(severity_value) || severity < 0 || severity > 15
+        if contract_invalid {
+          .soc.pipeline.parse_ok = false
+          .soc.pipeline.parse_error = "normalized_contract_invalid"
+        } else {
+          timestamp_string = to_string(timestamp_value) ?? ""
+          parsed_timestamp, timestamp_error = parse_timestamp(timestamp_string, format: "%+")
+          if timestamp_error != null {
+            .soc.pipeline.parse_ok = false
+            .soc.pipeline.parse_error = "invalid_timestamp"
+          } else {
+            ."@timestamp" = format_timestamp!(parsed_timestamp, format: "%+")
+          }
+        }
+      }
+
+  route_contract:
+    type: route
+    inputs: [validate_contract]
+    route:
+      valid: .soc.pipeline.parse_ok == true
+      invalid: .soc.pipeline.parse_ok == false
+
+  critical_alerts:
+    type: filter
+    inputs: [route_contract.valid]
+    condition: >-
+      (to_int(.soc.severity) ?? 0) >= 10 ||
+      includes(["504", "100401", "60122", "60204", "100210", "100211", "100212", "100213", "100331"], to_string(.rule.id) ?? "") ||
+      ((to_int(.soc.severity) ?? 0) >= 7 &&
+       includes(["31103", "31104", "31106", "31168", "5551", "5712", "5720", "80790", "92052", "92201", "100101", "100104", "100105", "100301", "100302", "100305", "100317", "100322", "100330"], to_string(.rule.id) ?? ""))
+
+sinks:
+  raw_wazuh_kafka:
+    type: kafka
+    inputs: [route_wazuh_archive.valid]
+    bootstrap_servers: kafka:9092
+    topic: raw.wazuh
+    key_field: event.id
+    encoding:
+      codec: json
+    acknowledgements:
+      enabled: true
+    buffer:
+      type: disk
+      max_size: 268435488
+      when_full: block
+
+  archive_dlq_kafka:
+    type: kafka
+    inputs: [route_wazuh_archive.invalid, route_wazuh_archive._unmatched]
+    bootstrap_servers: kafka:9092
+    topic: dlq.vector
+    encoding:
+      codec: json
+    acknowledgements:
+      enabled: true
+    buffer:
+      type: disk
+      max_size: 268435488
+      when_full: block
+
+  raw_wazuh_opensearch:
+    type: elasticsearch
+    inputs: [route_wazuh_archive.valid]
+    endpoints: [http://soc-opensearch:9200]
+    api_version: v8
+    opensearch_service_type: managed
+    mode: bulk
+    compression: gzip
+    id_key: soc.document_id
+    bulk:
+      index: soc-raw-%Y.%m.%d
+    batch:
+      max_bytes: 5242880
+      timeout_secs: 2
+    request_retry_partial: true
+    acknowledgements:
+      enabled: true
+    buffer:
+      type: disk
+      max_size: 536870912
+      when_full: block
+
+  raw_kafka:
+    type: kafka
+    inputs: [sample_wazuh, wazuh_manager_alerts]
+    bootstrap_servers: kafka:9092
+    topic: raw.sample
+    encoding:
+      codec: json
+    acknowledgements:
+      enabled: true
+    buffer:
+      type: disk
+      max_size: 268435488
+      when_full: block
+
+  ecs_kafka:
+    type: kafka
+    inputs: [route_contract.valid]
+    bootstrap_servers: kafka:9092
+    topic: ecs.auth
+    key_field: event.id
+    encoding:
+      codec: json
+    acknowledgements:
+      enabled: true
+    buffer:
+      type: disk
+      max_size: 536870912
+      when_full: block
+
+  alerts_kafka:
+    type: kafka
+    inputs: [critical_alerts]
+    bootstrap_servers: kafka:9092
+    topic: alerts.normalized
+    key_field: event.id
+    encoding:
+      codec: json
+    librdkafka_options:
+      socket.keepalive.enable: "true"
+      connections.max.idle.ms: "0"
+      message.timeout.ms: "15000"
+      reconnect.backoff.ms: "500"
+      reconnect.backoff.max.ms: "5000"
+      topic.metadata.refresh.interval.ms: "60000"
+    acknowledgements:
+      enabled: true
+    buffer:
+      type: memory
+      max_events: 5000
+      when_full: block
+
+  dlq_kafka:
+    type: kafka
+    inputs: [route_contract.invalid, route_contract._unmatched]
+    bootstrap_servers: kafka:9092
+    topic: dlq.vector
+    encoding:
+      codec: json
+    acknowledgements:
+      enabled: true
+    buffer:
+      type: disk
+      max_size: 268435488
+      when_full: block
+
+  opensearch:
+    type: elasticsearch
+    inputs: [route_contract.valid]
+    endpoints: [http://soc-opensearch:9200]
+    api_version: v8
+    opensearch_service_type: managed
+    mode: bulk
+    compression: gzip
+    id_key: event.id
+    bulk:
+      index: soc-events-%Y.%m.%d
+    batch:
+      max_bytes: 5242880
+      timeout_secs: 2
+    request_retry_partial: true
+    acknowledgements:
+      enabled: true
+    buffer:
+      type: disk
+      max_size: 536870912
+      when_full: block
+
+  soar_ledger_opensearch:
+    type: elasticsearch
+    inputs: [normalize_soar_ledger]
+    endpoints: [http://soc-opensearch:9200]
+    api_version: v8
+    opensearch_service_type: managed
+    mode: bulk
+    compression: gzip
+    id_key: soc.document_id
+    bulk:
+      index: soc-soar-%Y.%m.%d
+    batch:
+      max_bytes: 5242880
+      timeout_secs: 2
+    request_retry_partial: true
+    acknowledgements:
+      enabled: true
+    buffer:
+      type: disk
+      max_size: 268435488
+      when_full: block
+
+tests:
+  - name: informational Wazuh archive event reaches raw route
+    inputs:
+      - insert_at: normalize_wazuh_archive
+        type: log
+        log_fields:
+          message: '{"timestamp":"2026-11-08T08:00:00Z","id":"archive-a1-001","agent":{"name":"DC01"},"full_log":"A1-20261108-RUN04-DC01"}'
+    outputs:
+      - extract_from: route_wazuh_archive.valid
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.event.provider_id, "archive-a1-001")
+              assert_eq!(.event.id, sha2("{\"timestamp\":\"2026-11-08T08:00:00Z\",\"id\":\"archive-a1-001\",\"agent\":{\"name\":\"DC01\"},\"full_log\":\"A1-20261108-RUN04-DC01\"}", variant: "SHA-256"))
+              assert_eq!(.event.dataset, "wazuh.archive")
+              assert_eq!(.event.original, "A1-20261108-RUN04-DC01")
+              assert_eq!(.host.name, "DC01")
+
+  - name: colliding Wazuh archive IDs retain distinct events
+    inputs:
+      - insert_at: normalize_wazuh_archive
+        type: log
+        log_fields:
+          message: '{"timestamp":"2026-11-08T08:00:00Z","id":"same-id","agent":{"name":"DC01"},"full_log":"first event"}'
+      - insert_at: normalize_wazuh_archive
+        type: log
+        log_fields:
+          message: '{"timestamp":"2026-11-08T08:00:00Z","id":"same-id","agent":{"name":"CLIENT01"},"full_log":"second event"}'
+    outputs:
+      - extract_from: route_wazuh_archive.valid
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.event.provider_id, "same-id")
+              assert!(.event.original == "first event" || .event.original == "second event")
+
+  - name: valid critical Wazuh event is normalized and routed
+    inputs:
+      - insert_at: normalize_wazuh
+        type: log
+        log_fields:
+          message: '{"timestamp":"2026-10-15T10:00:00Z","id":"test-ssh-001","agent":{"name":"lab-linux-01"},"rule":{"id":"100210","level":12,"description":"SSH authentication failures"},"data":{"srcip":"198.51.100.23","dstuser":"root"}}'
+    outputs:
+      - extract_from: route_contract.valid
+        conditions:
+          - type: vrl
+            source: |
+              assert!(.soc.pipeline.parse_ok == true)
+              assert_eq!(."@timestamp", "2026-10-15T10:00:00+00:00")
+              assert_eq!(.event.id, "test-ssh-001")
+              assert!(contains!(.event.original, "test-ssh-001"))
+              assert_eq!(.event.outcome, "failure")
+              assert_eq!(.soc.severity, 12)
+              assert_eq!(.source.ip, "198.51.100.23")
+      - extract_from: critical_alerts
+        conditions:
+          - type: vrl
+            source: assert_eq!(.soc.severity, 12)
+
+  - name: malformed source record is preserved in the DLQ route
+    inputs:
+      - insert_at: normalize_wazuh
+        type: log
+        log_fields:
+          message: '{not-json: malformed lab fixture}'
+    outputs:
+      - extract_from: route_contract.invalid
+        conditions:
+          - type: vrl
+            source: |
+              assert!(.soc.pipeline.parse_ok == false)
+              assert_eq!(.soc.pipeline.parse_error, "invalid_json")
+              assert_eq!(.event.original, "{not-json: malformed lab fixture}")
+
+  - name: soar ledger record normalizes to soc-soar dataset
+    inputs:
+      - insert_at: normalize_soar_ledger
+        type: log
+        log_fields:
+          message: '{"seq":1,"ts":1763290000,"kind":"triage","payload":{"route":"auto_action"}}'
+    outputs:
+      - extract_from: normalize_soar_ledger
+        conditions:
+          - type: vrl
+            source: |
+              assert!(.soc.pipeline.parse_ok == true)
+              assert_eq!(.event.dataset, "soc.soar_ledger")
+              assert_eq!(.event.action, "triage")
+              assert_eq!(.host.name, "soc-vm-0")

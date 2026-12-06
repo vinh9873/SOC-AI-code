@@ -1,0 +1,22 @@
+.env
+Key/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+state/
+*.db
+*.sqlite*
+state/*.jsonl
+dist/
+build/
+deploy/wazuh/certs/
+deploy/thehive/config/secret.conf
+deploy/wazuh/config/wazuh.yml
+
+# Unified user config (contains secrets)
+soc-config.yaml
+soc-config.json
+.env.bak-*

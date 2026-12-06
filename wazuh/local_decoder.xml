@@ -1,0 +1,91 @@
+<!-- Local Decoders for pfSense Firewall & Suricata IDS (Wazuh 4.14 PCRE2) -->
+<!-- Copy to Wazuh Manager: /var/ossec/etc/decoders/local_decoder.xml (chown wazuh:wazuh, chmod 660) -->
+
+<decoder name="local_decoder_example">
+    <program_name>local_decoder_example</program_name>
+</decoder>
+
+<!-- 1. Suricata IDS fast-alert syslog from pfSense -->
+<decoder name="pfsense-suricata">
+    <prematch type="pcre2">\[\d+:\d+:\d+\]\s+.+?\[Priority:\s*\d+\]</prematch>
+</decoder>
+
+<decoder name="pfsense-suricata-fields">
+    <parent>pfsense-suricata</parent>
+    <regex type="pcre2">\[(\d+):(\d+):(\d+)\]\s+(.+?)\s+\[Classification:\s*([^\]]*)\]\s+\[Priority:\s*(\d+)\]\s+\{(\S+)\}\s+([0-9a-fA-F.:]+?)(?::(\d+))?\s+->\s+([0-9a-fA-F.:]+?)(?::(\d+))?(?:\s|$)</regex>
+    <order>suricata.gid, suricata.sid, suricata.rev, suricata.signature, suricata.classification, suricata.priority, protocol, srcip, srcport, dstip, dstport</order>
+</decoder>
+
+<decoder name="pfsense-suricata-noclass">
+    <parent>pfsense-suricata</parent>
+    <regex type="pcre2">\[(\d+):(\d+):(\d+)\]\s+(.+?)\s+\[Priority:\s*(\d+)\]\s+\{(\S+)\}\s+([0-9a-fA-F.:]+?)(?::(\d+))?\s+->\s+([0-9a-fA-F.:]+?)(?::(\d+))?(?:\s|$)</regex>
+    <order>suricata.gid, suricata.sid, suricata.rev, suricata.signature, suricata.priority, protocol, srcip, srcport, dstip, dstport</order>
+</decoder>
+
+<!-- 2. pfSense filterlog (Firewall CSV) -->
+<decoder name="pfsense-filterlog">
+    <prematch type="pcre2">\d+,\d*,\d*,\d*,[^,]+,match,(block|pass|rdr|nat),</prematch>
+</decoder>
+
+<decoder name="pfsense-filterlog-ipv4-ports">
+    <parent>pfsense-filterlog</parent>
+    <regex type="pcre2">(\d+),[^,]*,[^,]*,(\d*),([^,]+),match,(block|pass|rdr|nat),(in|out),4,[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,\d+,([^,]+),\d+,(\d+\.\d+\.\d+\.\d+),(\d+\.\d+\.\d+\.\d+),(\d+),(\d+)</regex>
+    <order>pfsense.rule_num, pfsense.tracker, pfsense.interface, action, pfsense.direction, protocol, srcip, dstip, srcport, dstport</order>
+</decoder>
+
+<decoder name="pfsense-filterlog-ipv4-noports">
+    <parent>pfsense-filterlog</parent>
+    <regex type="pcre2">(\d+),[^,]*,[^,]*,(\d*),([^,]+),match,(block|pass|rdr|nat),(in|out),4,[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,\d+,([^,]+),\d+,(\d+\.\d+\.\d+\.\d+),(\d+\.\d+\.\d+\.\d+)</regex>
+    <order>pfsense.rule_num, pfsense.tracker, pfsense.interface, action, pfsense.direction, protocol, srcip, dstip</order>
+</decoder>
+
+<decoder name="pfsense-filterlog-ipv6">
+    <parent>pfsense-filterlog</parent>
+    <regex type="pcre2">(\d+),[^,]*,[^,]*,(\d*),([^,]+),match,(block|pass|rdr|nat),(in|out),6,[^,]*,[^,]*,[^,]*,([^,]+),\d+,\d+,([^,]+),([^,]+)</regex>
+    <order>pfsense.rule_num, pfsense.tracker, pfsense.interface, action, pfsense.direction, protocol, srcip, dstip</order>
+</decoder>
+
+<!-- 3. pfSense Configuration Change -->
+<decoder name="pfsense-config">
+    <prematch>Configuration Change:</prematch>
+</decoder>
+
+<decoder name="pfsense-config-fields">
+    <parent>pfsense-config</parent>
+    <regex type="pcre2">Configuration Change:\s*\(([^)]+)\):\s*(.+)$</regex>
+    <order>srcuser, extra_data</order>
+</decoder>
+
+<!-- 4. pfSense Login / WebGUI Auth -->
+<decoder name="pfsense-auth">
+    <prematch type="pcre2">login on |FAILED LOGIN |Authentication error for |Successful login for user </prematch>
+</decoder>
+
+<decoder name="pfsense-auth-login">
+    <parent>pfsense-auth</parent>
+    <regex type="pcre2">login on (\S+) as (\S+)</regex>
+    <order>extra_data, dstuser</order>
+</decoder>
+
+<decoder name="pfsense-auth-web-fail">
+    <parent>pfsense-auth</parent>
+    <regex type="pcre2">Authentication error for (\S+) from:\s*([0-9a-fA-F.:]+)</regex>
+    <order>dstuser, srcip</order>
+</decoder>
+
+<decoder name="pfsense-auth-web-ok">
+    <parent>pfsense-auth</parent>
+    <regex type="pcre2">Successful login for user '([^']+)' from:\s*([0-9a-fA-F.:]+)</regex>
+    <order>dstuser, srcip</order>
+</decoder>
+
+<!-- 5. pfSense Gateway Alarm -->
+<decoder name="pfsense-gateway">
+    <prematch type="pcre2">Gateway alarm:\s*\S+\s+\(Addr:</prematch>
+</decoder>
+
+<decoder name="pfsense-gateway-fields">
+    <parent>pfsense-gateway</parent>
+    <regex type="pcre2">Gateway alarm:\s*(\S+)\s+\(Addr:([^\s)]+)\s+Alarm:(\S+)</regex>
+    <order>pfsense.gateway, dstip, status</order>
+</decoder>

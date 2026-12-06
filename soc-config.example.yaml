@@ -1,0 +1,118 @@
+# ==============================================================================
+# SOC-AI Unified Configuration Template (soc-config.example.yaml)
+# ==============================================================================
+# Hướng dẫn sử dụng:
+#   1. Sao chép file này thành `soc-config.yaml` (file thật đã được đưa vào .gitignore).
+#   2. Điền các giá trị thực tế cho hạ tầng của bạn (giữ trống "" đối với trường
+#      muốn giữ nguyên giá trị hiện có trong .env).
+#   3. Áp dụng cấu hình (chỉ sinh file, chưa khởi động lại):
+#        python3 deploy/apply_config.py --config soc-config.yaml
+#   4. Áp dụng + build + deploy toàn bộ stack:
+#        python3 deploy/apply_config.py --config soc-config.yaml --deploy
+# ==============================================================================
+
+llm:
+  # "openai_compat" (Ollama / vLLM / OpenAI-compatible) hoặc "heuristic"
+  provider: "openai_compat"
+  base_url: "http://192.168.100.1:11435/v1"
+  model: "qwen3:8b"
+  api_key: "local-ollama-placeholder"
+  # Bắt buộc "none" với qwen3:8b nếu max_tokens=700 để tránh tràn token <think>
+  reasoning_effort: "none"
+  timeout_seconds: 90
+  # File prompt sử dụng cho AI Triage (prompts/triage-v4.md, triage-v2.md hoặc triage-v1.md)
+  prompt_file: "prompts/triage-v4.md"
+  rationale_lang: "vi"
+
+policy:
+  # Chế độ chạy thử (true = không thực thi chặn thật, false = thực thi thật)
+  dry_run: false
+  # Danh sách dải IP / IP tuyệt đối KHÔNG ĐƯỢC PHÉP CHẶN (OPA + Rails cùng đọc)
+  protected_cidrs:
+    - "10.10.40.0/24"
+    - "8.8.8.8/32"
+    - "1.1.1.1/32"
+  # Danh sách hostname không bao giờ cô lập (isolate_host / reimage_host)
+  protected_hosts:
+    - "dc01"
+    - "fw-edge-01"
+  # Danh sách tài khoản đặc quyền không bao giờ tự khóa
+  protected_accounts:
+    - "administrator"
+    - "root"
+    - "krbtgt"
+  # Danh sách người duyệt hợp lệ qua LDAPS (WF-02)
+  approvers:
+    - "nv.a@soclabs.local"
+  # Nhóm phân loại được phép tự động đóng (auto_close) khi verdict=benign
+  autoclose_categories:
+    - "scanner_noise"
+    - "policy_violation"
+  thresholds:
+    min_risk_score: 60
+    min_independent_signals: 2
+    max_ttl_hours: 24
+    default_block_ttl_hours: 24
+    rate_limit_per_hour: 20
+    autoclose_max_severity: 4
+    never_autoclose_severity_floor: 8
+    min_confidence:
+      block_ip: 0.85
+      quarantine_email: 0.90
+      revoke_sessions: 0.85
+      close_alert: 0.95
+    max_blast_radius:
+      block_ip: 1
+      quarantine_email: 5
+      revoke_sessions: 1
+      close_alert: 1
+
+soc_api:
+  # Để trống "" nếu muốn giữ nguyên khóa đang chạy trong .env (tối thiểu 32 ký tự khi đặt mới)
+  api_keys: ""
+  admin_api_keys: ""
+  signing_key: ""
+  redaction_salt: ""
+  workflow_key: ""
+  ui_port: 8090
+
+pfsense:
+  # Thông tin tường lửa pfSense phục vụ Active Response (SOAR_Blocklist)
+  url: "https://10.10.40.1"
+  username: "admin"
+  password: ""
+  blocklist_alias: "SOAR_Blocklist"
+
+notifications:
+  # Bật gửi cảnh báo ra ngoài (true/false)
+  notify_external: true
+  channels: "gmail"
+  # "smtp" (App Password) hoặc "oauth"
+  gmail_mode: "smtp"
+  gmail_sender: ""
+  gmail_recipient: ""
+  gmail_app_password: ""
+  telegram_bot_token: ""
+  telegram_chat_id: ""
+
+ldaps:
+  # Active Directory LDAPS phục vụ xác thực người phê duyệt (WF-02)
+  url: "ldaps://10.10.20.10:636"
+  base_dn: "DC=soclabs,DC=local"
+  approver_group: "SOC-Approvers"
+
+soar_tools:
+  thehive_url: "http://thehive:9000"
+  thehive_org: "SOCLab"
+  cortex_url: "http://cortex:9001"
+  shuffle_default_username: "socadmin"
+  shuffle_default_password: ""
+  wazuh_api_password: ""
+  critical_shuffle_webhook: ""
+  critical_shuffle_key: ""
+
+pipeline:
+  kafka_bootstrap_servers: "kafka:9092"
+  grouper_window_seconds: 15
+  grouper_critical_window_seconds: 3
+  grouper_max_events: 50

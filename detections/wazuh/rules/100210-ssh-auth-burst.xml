@@ -1,0 +1,13 @@
+<group name="soc,authentication,">
+  <!-- Draft/shadow example. Validate parent rule IDs and fields with the
+       installed Wazuh version before enabling this rule. -->
+  <rule id="100210" level="3" frequency="5" timeframe="120">
+    <if_matched_sid>5710</if_matched_sid>
+    <same_source_ip />
+    <description>SSH authentication failures from the same source (shadow)</description>
+    <group>authentication_failed,brute_force,</group>
+    <mitre>
+      <id>T1110.001</id>
+    </mitre>
+  </rule>
+</group>
