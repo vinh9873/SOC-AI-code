@@ -67,15 +67,19 @@ def required(name: str) -> str:
     return value
 
 
-def call_json(url: str, body: dict[str, Any] | None, headers: dict[str, str], timeout: int = 100) -> dict[str, Any]:
+def call_json_any(url: str, body: dict[str, Any] | None, headers: dict[str, str], timeout: int = 100) -> Any:
     data = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode() if body is not None else None
     request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", **headers},
                                      method="POST" if body is not None else "GET")
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        result = json.load(response)
-        if not isinstance(result, dict):
-            raise ValueError("expected JSON object")
-        return result
+        return json.load(response)
+
+
+def call_json(url: str, body: dict[str, Any] | None, headers: dict[str, str], timeout: int = 100) -> dict[str, Any]:
+    result = call_json_any(url, body, headers, timeout=timeout)
+    if not isinstance(result, dict):
+        raise ValueError("expected JSON object")
+    return result
 
 
 @contextmanager
@@ -96,6 +100,7 @@ def database() -> Iterator[sqlite3.Connection]:
     db.execute("CREATE TABLE IF NOT EXISTS enrichments (group_id TEXT PRIMARY KEY, jobs TEXT NOT NULL, enriched_at INTEGER NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ioc_cache (obs_key TEXT PRIMARY KEY, jobs_json TEXT NOT NULL, cached_at INTEGER NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS case_observables (group_id TEXT NOT NULL, obs_key TEXT NOT NULL, observable_id TEXT NOT NULL, PRIMARY KEY(group_id,obs_key))")
+    db.execute("CREATE TABLE IF NOT EXISTS thehive_case_observables (case_id TEXT NOT NULL, obs_key TEXT NOT NULL, observable_id TEXT NOT NULL, PRIMARY KEY(case_id,obs_key))")
     db.execute("CREATE TABLE IF NOT EXISTS case_context (group_id TEXT PRIMARY KEY, context TEXT NOT NULL, saved_at INTEGER NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS case_meta_cache (case_id TEXT PRIMARY KEY, title TEXT, host TEXT, rule_id TEXT, status TEXT, severity INTEGER, tags TEXT, description TEXT, updated_at INTEGER NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS email_campaigns (campaign_bucket TEXT NOT NULL, actor TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY(campaign_bucket, actor))")
@@ -667,6 +672,196 @@ def thehive_post(path: str, body: dict[str, Any]) -> dict[str, Any]:
                      {"Authorization":"Bearer " + key})
 
 
+def thehive_post_any(path: str, body: dict[str, Any]) -> Any:
+    key = Path(required("SOC_THEHIVE_KEY_FILE")).read_text(encoding="utf-8").strip()
+    if not key:
+        raise RuntimeError("TheHive key empty")
+    return call_json_any(required("SOC_THEHIVE_URL").rstrip("/") + path, body,
+                         {"Authorization": "Bearer " + key})
+
+
+_VALID_THEHIVE_OBS_TYPES = {"ip", "hash", "domain", "url", "mail", "fqdn", "filename", "hostname", "uri_path", "other"}
+
+
+def _extract_thehive_observables(events: list[Any], host_fallback: str = "") -> list[tuple[str, str, list[str]]]:
+    """Extract rich observables (ip, hostname/fqdn, username, hash, url/uri_path, filename) directly from events."""
+    seen: set[tuple[str, str]] = set()
+    results: list[tuple[str, str, list[str]]] = []
+
+    def _add(dtype: str, val: str, extra_tags: list[str] | None = None) -> None:
+        v = (val or "").strip()
+        if not v or len(v) > 512:
+            return
+        th_type = dtype if dtype in _VALID_THEHIVE_OBS_TYPES else "other"
+        key = (th_type, v.lower() if th_type in ("ip", "hash", "hostname", "fqdn", "domain") else v)
+        if key in seen:
+            return
+        seen.add(key)
+        results.append((th_type, v, extra_tags or []))
+
+    def _add_ip(val: Any, role_tag: str) -> None:
+        if not isinstance(val, str) or not val.strip():
+            return
+        try:
+            ip_norm = str(ipaddress.ip_address(val.strip()))
+            _add("ip", ip_norm, [role_tag])
+        except ValueError:
+            pass
+
+    def _add_host(val: Any) -> None:
+        if not isinstance(val, str):
+            return
+        hv = val.strip()
+        if not hv or hv.lower() in _PSEUDO_SENSOR_HOSTS or hv.lower() in {"unknown", "none", "localhost", "-"}:
+            return
+        try:
+            ipaddress.ip_address(hv)
+            _add("ip", hv, ["role:host_ip"])
+            return
+        except ValueError:
+            pass
+        _add("fqdn" if "." in hv else "hostname", hv, ["role:host"])
+
+    for item in events[:20]:
+        if not isinstance(item, dict):
+            continue
+        _add_ip(item.get("source_ip"), "role:source_ip")
+        _add_ip(item.get("destination_ip"), "role:destination_ip")
+        _add_host(item.get("host"))
+        user = item.get("user")
+        if isinstance(user, str) and user.strip():
+            clean_user = user.strip().split("\\")[-1].split("@")[0].strip()
+            if clean_user and clean_user.lower() not in _IGNORED_USERS and not clean_user.endswith("$"):
+                _add("other", clean_user, ["type:username"])
+        proc = item.get("process")
+        if isinstance(proc, str) and proc.strip() and proc.strip() not in {"-", "unknown"}:
+            _add("filename", proc.strip(), ["type:process"])
+        raw = item.get("raw")
+        if isinstance(raw, dict):
+            corr = raw.get("soc_correlated_source")
+            if isinstance(corr, dict):
+                _add_ip(corr.get("ip"), "role:correlated_source_ip")
+                _add_host(corr.get("host"))
+            for hfield in ("sha256", "sha1", "md5", "hash"):
+                hval = raw.get(hfield)
+                if isinstance(hval, str) and len(hval.strip()) in (32, 40, 64):
+                    _add("hash", hval.strip().lower(), [f"hash:{hfield}"])
+            data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+            url_val = raw.get("url") or data.get("url")
+            if isinstance(url_val, str) and url_val.strip():
+                uv = url_val.strip()
+                if uv.startswith(("http://", "https://")):
+                    _add("url", uv, ["type:web_request"])
+                elif uv.startswith("/"):
+                    _add("uri_path", uv, ["type:web_request"])
+            syscheck = raw.get("syscheck") if isinstance(raw.get("syscheck"), dict) else {}
+            if isinstance(syscheck.get("path"), str) and syscheck["path"].strip():
+                _add("filename", syscheck["path"].strip(), ["type:fim_path"])
+            full_log = str(raw.get("full_log") or "")
+            if full_log:
+                for m in re.findall(r"\b[a-fA-F0-9]{64}\b", full_log)[:2]:
+                    _add("hash", m.lower(), ["hash:sha256"])
+
+    if host_fallback:
+        _add_host(host_fallback)
+    return results[:12]
+
+
+def _create_thehive_observable_once(
+    group_id: str, case_id: str, th_type: str, dval: str, tags: list[str], message: str, ioc: bool = False
+) -> None:
+    obs_key = f"{th_type}:{dval.lower() if th_type in ('ip', 'hash', 'hostname', 'fqdn', 'domain') else dval}"
+    with DB_LOCK, database() as db:
+        exists_case = db.execute(
+            "SELECT 1 FROM thehive_case_observables WHERE case_id=? AND obs_key=?", (case_id, obs_key)
+        ).fetchone()
+    if exists_case or not dval:
+        return
+    try:
+        res = thehive_post_any(
+            "/api/v1/case/" + urllib.parse.quote(case_id, safe="") + "/observable",
+            {
+                "dataType": th_type,
+                "data": dval,
+                "tlp": 2,
+                "pap": 2,
+                "ioc": ioc,
+                "sighted": True,
+                "tags": tags[:10],
+                "message": message[:1000],
+            },
+        )
+        first_obs = res[0] if isinstance(res, list) and res else (res if isinstance(res, dict) else {})
+        obs_id = str(first_obs.get("_id") or "created")
+        with DB_LOCK, database() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO thehive_case_observables(case_id,obs_key,observable_id) VALUES(?,?,?)",
+                (case_id, obs_key, obs_id),
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO case_observables(group_id,obs_key,observable_id) VALUES(?,?,?)",
+                (group_id, obs_key, obs_id),
+            )
+            db.commit()
+    except Exception as exc:
+        LOG.warning(
+            "thehive_observable_attach_failed group_id=%s case_id=%s obs=%s type=%s err=%s",
+            group_id, case_id, obs_key, type(exc).__name__, str(exc)[:200],
+        )
+
+
+def attach_event_observables(group_id: str, case_id: str, events: list[Any], rule_id: str, host: str) -> None:
+    if not case_id:
+        return
+    extracted = _extract_thehive_observables(events, host_fallback=host)
+    for th_type, dval, extra_tags in extracted:
+        tags = ["soc-ai", f"rule:{rule_id}"] + extra_tags
+        is_ioc = th_type in ("ip", "hash", "url", "domain")
+        msg = f"Extracted from SOC-AI group {group_id} (rule={rule_id}, host={host})"
+        _create_thehive_observable_once(group_id, case_id, th_type, dval, tags, msg, ioc=is_ioc)
+
+
+def attach_initial_evidence_comment(
+    group_id: str, case_id: str, result: dict[str, Any], events: list[Any], route: str, execution: dict[str, Any] | None
+) -> None:
+    if not case_id:
+        return
+    verdict = result.get("verdict") if isinstance(result.get("verdict"), dict) else {}
+    v_label = verdict.get("verdict") or "unknown"
+    v_conf = verdict.get("confidence")
+    v_cat = verdict.get("category") or "unknown"
+    v_rat = str(verdict.get("rationale") or "").strip()
+    risk_score = result.get("risk_score")
+    lines = [
+        f"[SOC-AI Triage & Evidence] Group: {group_id}",
+        f"- Verdict: {v_label} | Category: {v_cat} | Confidence: {v_conf} | Risk: {risk_score} | Route: {route}",
+    ]
+    if execution:
+        lines.append(
+            f"- SOAR Action: {execution.get('action')} -> {execution.get('target')} (status={execution.get('status')}, id={execution.get('action_id')})"
+        )
+    if v_rat:
+        lines.append(f"- LLM Rationale: {v_rat[:800]}")
+    ev_lines: list[str] = []
+    for ev in events[:3]:
+        if not isinstance(ev, dict):
+            continue
+        ev_id = ev.get("id") or ev.get("event_id") or "ev"
+        ev_ts = ev.get("ts") or ev.get("timestamp") or ""
+        ev_rule = ev.get("rule_id") or ""
+        _, full_log = _extract_event_payload_and_log(ev)
+        if full_log:
+            ev_lines.append(f"  [{ev_id} | {ev_ts} | rule={ev_rule}] {full_log[:600]}")
+    if ev_lines:
+        lines.append("- Representative Evidence Logs:")
+        lines.extend(ev_lines)
+    try:
+        case_comment(group_id, case_id, "initial_evidence", "\n".join(lines))
+    except Exception as exc:
+        LOG.warning("thehive_initial_comment_failed group_id=%s case_id=%s type=%s err=%s",
+                    group_id, case_id, type(exc).__name__, str(exc)[:200])
+
+
 def attach_cortex_to_case(group_id: str, case_id: str, jobs: list[dict[str, Any]]) -> None:
     if not jobs or not case_id:
         return
@@ -680,35 +875,20 @@ def attach_cortex_to_case(group_id: str, case_id: str, jobs: list[dict[str, Any]
         tax = job.get("taxonomies") if isinstance(job.get("taxonomies"), list) else []
         tax_str = ", ".join(f"{t.get('namespace')}:{t.get('predicate')}=\"{t.get('value')}\" ({t.get('level')})" for t in tax if isinstance(t, dict)) or "none"
         lines.append(f"- [{status}] {aname} on {dtype} '{dval}' (job: {jid}) -> taxonomies: {tax_str}")
-        obs_key = f"{dtype}:{dval}"
-        with DB_LOCK, database() as db:
-            exists = db.execute("SELECT 1 FROM case_observables WHERE group_id=? AND obs_key=?", (group_id, obs_key)).fetchone()
-        if not exists and dval:
-            th_type = dtype if dtype in ("ip", "hash", "domain", "url", "mail", "fqdn") else "other"
-            tags = ["soc-ai", "wf-01-cortex", f"analyzer:{aname}", f"status:{status}"]
-            for t in tax:
-                if isinstance(t, dict) and t.get("predicate") and t.get("value"):
-                    tags.append(f"{t.get('namespace', 'Cortex')}:{t.get('predicate')}={t.get('value')}"[:128])
-            try:
-                res = thehive_post(
-                    "/api/v1/case/" + urllib.parse.quote(case_id, safe="") + "/observable",
-                    {
-                        "dataType": th_type,
-                        "data": dval,
-                        "tlp": 2,
-                        "pap": 2,
-                        "ioc": False,
-                        "sighted": True,
-                        "tags": tags[:10],
-                        "message": f"Cortex {aname} job {jid} ({status}): {tax_str}"[:1000],
-                    },
-                )
-                obs_id = str(res.get("_id") or "created")
-                with DB_LOCK, database() as db:
-                    db.execute("INSERT OR IGNORE INTO case_observables(group_id,obs_key,observable_id) VALUES(?,?,?)", (group_id, obs_key, obs_id))
-                    db.commit()
-            except Exception as exc:
-                LOG.warning("thehive_observable_attach_failed group_id=%s type=%s", group_id, type(exc).__name__)
+        th_type = dtype if dtype in _VALID_THEHIVE_OBS_TYPES else "other"
+        tags = ["soc-ai", "wf-01-cortex", f"analyzer:{aname}", f"status:{status}"]
+        for t in tax:
+            if isinstance(t, dict) and t.get("predicate") and t.get("value"):
+                tags.append(f"{t.get('namespace', 'Cortex')}:{t.get('predicate')}={t.get('value')}"[:128])
+        _create_thehive_observable_once(
+            group_id,
+            case_id,
+            th_type,
+            dval,
+            tags,
+            f"Cortex {aname} job {jid} ({status}): {tax_str}",
+            ioc=(th_type in ("ip", "hash", "url", "domain")),
+        )
     try:
         case_comment(group_id, case_id, "cortex_enrichment", "\n".join(lines))
     except Exception as exc:
@@ -1449,6 +1629,10 @@ def triage_case(payload: dict[str, Any]) -> dict[str, Any]:
                 rule,
                 risk_int,
             )
+            if case_id:
+                attach_event_observables(group_id, case_id, events, rule, host)
+                if not merge_meta.get("merged"):
+                    attach_initial_evidence_comment(group_id, case_id, result, events, route, execution)
             if cortex_jobs and case_id and not merge_meta.get("merged"):
                 attach_cortex_to_case(group_id, case_id, cortex_jobs)
     if route == "await_approval":
